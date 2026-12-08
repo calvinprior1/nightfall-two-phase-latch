@@ -13,8 +13,7 @@ two-frame queue. This build replaces that with a phase-aware rule:
 Frames that arrive slightly early or late then fall on the same side every time, instead of
 alternating into repeat/skip pairs. Delay is added only while arrivals sit near the refresh.
 
-**Status.** Simulated only (0.1% repeated frames against 3-5% at 1 ms arrival jitter, for
-about 3 ms more average delay). Not yet validated on a headset. Use at your own risk.
+**Status.** Build 1 ran on a Quest 3. Replaying its recorded frame timings showed a flaw when the headset polls late; build 2 corrects it (replay: about 1 repeated frame per 5 s against 38 with pacing off).
 
 **Source.** `apply_change.py` applies the change to tB0nE/nightfall at commit
 `914c724fda69f42751df3b906e75271edf8af8f8`. The workflow in `.github/workflows/build.yml`
