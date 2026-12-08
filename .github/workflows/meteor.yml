@@ -1,0 +1,63 @@
+name: Build Meteor for Windows
+
+on:
+  push:
+    paths: ["meteor_change.py", "trim_meteor_build.py", ".github/workflows/meteor.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NIGHTFALL_COMMIT: 914c724fda69f42751df3b906e75271edf8af8f8
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Nightfall source
+        shell: pwsh
+        run: |
+          git init nightfall
+          cd nightfall
+          git remote add origin https://github.com/tB0nE/nightfall.git
+          git fetch --depth 1 origin $env:NIGHTFALL_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'fetch failed' }
+          git checkout FETCH_HEAD
+          python ..\trim_meteor_build.py
+          if ($LASTEXITCODE -ne 0) { throw 'trim failed' }
+          if (Test-Path ..\meteor_change.py) {
+            python ..\meteor_change.py
+            if ($LASTEXITCODE -ne 0) { throw 'change failed' }
+          }
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed' }
+          cd nightfall
+          rustup override set 1.92.0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            nightfall/meteor/target/release
+          key: meteor-win-${{ hashFiles('nightfall/meteor/Cargo.lock') }}
+      - name: Build
+        shell: pwsh
+        run: |
+          cd nightfall
+          ./meteor/tools/build_exe_only.ps1
+          Get-ChildItem meteor/target/release/*.exe | Format-Table Name, Length
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "meteor-build-${{ github.run_number }}"
+          $exe = "nightfall/meteor/target/release/nightfall-meteor.exe"
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() | Out-File sha256.txt -Encoding ascii
+          gh release create $tag $exe sha256.txt --repo ${{ github.repository }} --target ${{ github.sha }} --title "Meteor (Windows) build ${{ github.run_number }}" --notes "nightfall-meteor.exe built from tB0nE/nightfall at $env:NIGHTFALL_COMMIT. Unmodified unless meteor_change.py is present in this commit."
