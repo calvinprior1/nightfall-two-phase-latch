@@ -27,7 +27,51 @@ swap(BASE + "mediacodec_native.h",
 # 2. Headers.
 swap(BASE + "mediacodec_native.cpp",
      '#include "mediacodec_native.h"\n',
-     '#include <cmath>\n#include <algorithm>\n#include "mediacodec_native.h"\n')
+     '#include <cmath>\n#include <algorithm>\n#include <cstdio>\n#include <cstdint>\n#include <cstring>\n'
+     '#include <fcntl.h>\n#include <unistd.h>\n#include <netinet/in.h>\n#include <sys/socket.h>\n'
+     '#include "mediacodec_native.h"\n'
+     "namespace {\n"
+     "// Arrival-timing reports for a host-side frame clock. A host subscribes by\n"
+     "// sending a datagram starting with NFSUB to UDP 47951; while it keeps doing\n"
+     "// so, it is sent one short text line about eight times a second saying where\n"
+     "// in the XR refresh decoded outputs are arriving. Nothing is sent otherwise.\n"
+     "struct PhaseReporter {\n"
+     "    int fd=-1; int64_t retry_ns=0, peer_ns=0; sockaddr_in peer{}; uint32_t seq=0;\n"
+     "    uint64_t arrivals=0, held=0, ticks=0; int since_report=0;\n"
+     "    void open_socket(int64_t now) {\n"
+     "        if(fd>=0 || now<retry_ns) return;\n"
+     "        retry_ns=now+5000000000LL;\n"
+     "        int s=socket(AF_INET,SOCK_DGRAM,0);\n"
+     "        if(s<0) return;\n"
+     "        int one=1; setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));\n"
+     "        sockaddr_in any{}; any.sin_family=AF_INET; any.sin_addr.s_addr=htonl(INADDR_ANY); any.sin_port=htons(47951);\n"
+     "        if(bind(s,reinterpret_cast<sockaddr *>(&any),sizeof(any))!=0 || fcntl(s,F_SETFL,O_NONBLOCK)!=0) { close(s); return; }\n"
+     "        fd=s;\n"
+     "    }\n"
+     "    void arrival(int64_t now,int64_t period,int64_t since,double mean,bool deferred,bool hold) {\n"
+     "        arrivals++; if(hold) held++;\n"
+     "        if(++since_report<9) return;\n"
+     "        since_report=0;\n"
+     "        open_socket(now);\n"
+     "        if(fd<0) return;\n"
+     "        char in[64]; sockaddr_in from{}; socklen_t from_len=sizeof(from);\n"
+     "        for(int i=0;i<8;i++) {\n"
+     "            from_len=sizeof(from);\n"
+     "            const ssize_t got=recvfrom(fd,in,sizeof(in),0,reinterpret_cast<sockaddr *>(&from),&from_len);\n"
+     "            if(got<0) break;\n"
+     "            if(got>=5 && std::memcmp(in,\"NFSUB\",5)==0) { peer=from; peer_ns=now; }\n"
+     "        }\n"
+     "        if(!peer_ns || now-peer_ns>5000000000LL) return;\n"
+     "        char out[200];\n"
+     "        const int n=std::snprintf(out,sizeof(out),\"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld\\n\",seq++,\n"
+     "            static_cast<long long>(now),static_cast<long long>(period),mean,deferred?1:0,\n"
+     "            static_cast<unsigned long long>(arrivals),static_cast<unsigned long long>(held),\n"
+     "            static_cast<unsigned long long>(ticks),static_cast<long long>(since));\n"
+     "        if(n>0) sendto(fd,out,static_cast<size_t>(n),0,reinterpret_cast<sockaddr *>(&peer),sizeof(peer));\n"
+     "    }\n"
+     "};\n"
+     "PhaseReporter g_phase_reporter;\n"
+     "}\n")
 
 # 3. Decide, as each decoded output arrives, whether it goes straight through or is held.
 swap(BASE + "mediacodec_native.cpp",
@@ -57,6 +101,7 @@ swap(BASE + "mediacodec_native.cpp",
      "                // late, an output landing after its expected time is still BEFORE it\n"
      "                // and must be held too (replay of headset traces: 18 -> 1 repeats per 5 s).\n"
      "                hold=self->two_phase_deferred_ && since>period/2;\n"
+     "                g_phase_reporter.arrival(event.ready_ns,period,since,mean,self->two_phase_deferred_,hold);\n"
      "            }\n"
      "            if(hold) {\n"
      "                auto discarded=self->display_queue_.push(event);\n"
@@ -84,6 +129,12 @@ swap(BASE + "mediacodec_native.cpp",
      "            }\n"
      "            if(display_selected_) display_selected_->surface_time_ns=now;\n"
      "            if(display_selected_ || !display_discarded_.empty()) notify=true;\n")
+
+# 4b. Count XR polls for the timing reports.
+swap(BASE + "mediacodec_native.cpp",
+     "        last_display_tick_ns_=now;\n        if(timing_trace_) timing_trace_->record(FrameTimingTrace::XrPacingTick,now);\n",
+     "        last_display_tick_ns_=now;\n        g_phase_reporter.ticks++;\n"
+     "        if(timing_trace_) timing_trace_->record(FrameTimingTrace::XrPacingTick,now);\n")
 
 # 5. Start from a clean state whenever pacing is switched on.
 swap(BASE + "mediacodec_native.cpp",
