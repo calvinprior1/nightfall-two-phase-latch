@@ -1,0 +1,100 @@
+name: Build Android library
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NIGHTFALL_COMMIT: 914c724fda69f42751df3b906e75271edf8af8f8
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Nightfall source and apply the change
+        run: |
+          set -euxo pipefail
+          git init nightfall
+          cd nightfall
+          git remote add origin https://github.com/tB0nE/nightfall.git
+          git fetch --depth 1 origin "$NIGHTFALL_COMMIT"
+          git checkout FETCH_HEAD
+          git submodule update --init --recursive --depth 1 || true
+          python3 ../apply_change.py
+          git diff --stat
+
+      - name: Install build tools
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build nasm yasm pkg-config autoconf automake libtool zip unzip tar curl
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          git clone https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-cache" >> "$GITHUB_ENV"
+
+      - name: Restore dependency cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-arm64-android-${{ env.NIGHTFALL_COMMIT }}-${{ env.NDK_VERSION }}
+          restore-keys: vcpkg-arm64-android-
+
+      - name: Configure and build
+        id: build
+        env:
+          VCPKG_DEFAULT_TRIPLET: arm64-android
+          ANDROID_ABI: arm64-v8a
+        run: |
+          set -uxo pipefail
+          cd nightfall/addons/nightfall-stream
+          {
+            cmake --preset android -DCMAKE_BUILD_TYPE=Release &&
+            ninja -C build/android
+          } 2>&1 | tee "$RUNNER_TEMP/build.log"
+          status=${PIPESTATUS[0]}
+          exit "$status"
+
+      - name: Collect result
+        if: always()
+        run: |
+          set -uxo pipefail
+          mkdir -p out
+          cd nightfall/addons/nightfall-stream
+          find . -name "libnightfall-stream*.so" -newer CMakeLists.txt -print | tee "$GITHUB_WORKSPACE/out/found.txt" || true
+          built=$(find build/android -name "libnightfall-stream*.so" | head -1 || true)
+          if [ -n "${built:-}" ]; then
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$built" -o "$GITHUB_WORKSPACE/out/libnightfall-stream.android.arm64.so"
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$GITHUB_WORKSPACE/out/libnightfall-stream.android.arm64.so" | grep -E "NEEDED|SONAME" > "$GITHUB_WORKSPACE/out/needed.txt" || true
+            ls -la "$GITHUB_WORKSPACE/out"
+          fi
+          cd "$GITHUB_WORKSPACE"
+          tail -c 600000 "$RUNNER_TEMP/build.log" > out/build-log-tail.txt 2>/dev/null || echo "no build log" > out/build-log-tail.txt
+          find "$RUNNER_TEMP/vcpkg/buildtrees" -maxdepth 2 -name "*.log" -newer apply_change.py 2>/dev/null | head -200 > out/vcpkg-logs.txt || true
+          for f in $(grep -l -i "error" $(cat out/vcpkg-logs.txt) 2>/dev/null | head -6); do
+            echo "===== $f" >> out/vcpkg-errors.txt; tail -c 20000 "$f" >> out/vcpkg-errors.txt
+          done
+          touch out/vcpkg-errors.txt
+
+      - name: Publish result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uxo pipefail
+          tag="build-${{ github.run_number }}"
+          state="failed"
+          [ -f out/libnightfall-stream.android.arm64.so ] && state="ok"
+          gh release create "$tag" --title "Build ${{ github.run_number }} ($state)" --notes "Automated build ${{ github.run_number }} of commit ${{ github.sha }}: $state" out/*
