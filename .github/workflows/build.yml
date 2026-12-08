@@ -3,6 +3,7 @@ name: Build Android library
 on:
   push:
     branches: ["**"]
+    paths: ["apply_change.py", ".github/workflows/build.yml"]
   workflow_dispatch:
 
 permissions:

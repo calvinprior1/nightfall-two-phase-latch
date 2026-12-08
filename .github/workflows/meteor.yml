@@ -2,7 +2,7 @@ name: Build Meteor for Windows
 
 on:
   push:
-    paths: ["meteor_change.py", "trim_meteor_build.py", ".github/workflows/meteor.yml"]
+    paths: ["meteor_change.py", "meteor/**", "trim_meteor_build.py", ".github/workflows/meteor.yml"]
   workflow_dispatch:
 
 permissions:
