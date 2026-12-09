@@ -3,6 +3,7 @@
 #include "mediacodec_native.h"
 #include "nf_log.h"
 
+#include <godot_cpp/classes/class_db_singleton.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/main_loop.hpp>
 #include <godot_cpp/classes/node.hpp>
@@ -95,6 +96,15 @@ std::atomic<int> DirectVideoLayer::engaged_now{ 0 };
 void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
     if (g_layer == nullptr) {
         if (!codec) {
+            return;
+        }
+        ClassDBSingleton *classes = ClassDBSingleton::get_singleton();
+        if (classes == nullptr || !classes->class_exists("DirectVideoLayer") || !classes->class_exists("OpenXRAPIExtension")) {
+            static bool said = false;
+            if (!said) {
+                NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
+                said = true;
+            }
             return;
         }
         g_layer = memnew(DirectVideoLayer);
