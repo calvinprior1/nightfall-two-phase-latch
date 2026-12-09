@@ -151,3 +151,98 @@ swap(BASE + "stream_connection.cpp",
      "    if (uploader_.is_valid()) uploader_->set_xr_pacing_tick({});\n")
 
 print("two-phase latch change applied")
+
+# ---------------------------------------------------------------------------
+# Direct-to-compositor video (see stream/direct_video_layer.h).
+# ---------------------------------------------------------------------------
+import os
+import shutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for name in ("direct_video_layer.h", "direct_video_layer.cpp"):
+    shutil.copyfile(os.path.join(HERE, "stream", name), BASE + name)
+
+# 7. The decoder can be pointed at the compositor's surface and back.
+swap(BASE + "mediacodec_native.h",
+     "    void tick_xr_pacing();\n",
+     "    void tick_xr_pacing();\n"
+     "    // Renders decoded frames into this window instead of the app's SurfaceTexture;\n"
+     "    // null switches back. Returns false if the codec could not be switched.\n"
+     "    bool set_direct_output(ANativeWindow *window);\n"
+     "    uint64_t direct_frames() const { return direct_frames_.load(); }\n"
+     "    int direct_width() const { return width_.load(); }\n"
+     "    int direct_height() const { return height_.load(); }\n")
+swap(BASE + "mediacodec_native.h",
+     "    ANativeWindow *window_ = nullptr;\n",
+     "    ANativeWindow *window_ = nullptr;\n"
+     "    std::mutex direct_mutex_;\n"
+     "    std::atomic<bool> direct_output_{false};\n"
+     "    std::atomic<uint64_t> direct_frames_{0};\n")
+swap(BASE + "mediacodec_native.cpp",
+     "void AndroidMediaCodec::tick_xr_pacing() {\n",
+     "bool AndroidMediaCodec::set_direct_output(ANativeWindow *window) {\n"
+     "    std::lock_guard<std::mutex> lock(direct_mutex_);\n"
+     "    if(!codec_ || !started_.load() || !external_surface_output_ || !window_) return false;\n"
+     "    if(!window && !direct_output_.load()) return true;\n"
+     "    const media_status_t status=AMediaCodec_setOutputSurface(codec_,window ? window : window_);\n"
+     "    if(status!=AMEDIA_OK) {\n"
+     "        NF_LOGE(\"AndroidMediaCodec\", \"setOutputSurface failed: %d\", status);\n"
+     "        return false;\n"
+     "    }\n"
+     "    direct_output_.store(window!=nullptr);\n"
+     "    return true;\n"
+     "}\n\n"
+     "void AndroidMediaCodec::tick_xr_pacing() {\n")
+# The codec must not be switched while it is being torn down.
+swap(BASE + "mediacodec_native.cpp",
+     "    if (codec_) {\n        if (was_started) {\n            AMediaCodec_stop(codec_);\n",
+     "    std::lock_guard<std::mutex> direct_lock(direct_mutex_);\n"
+     "    direct_output_.store(false);\n"
+     "    if (codec_) {\n        if (was_started) {\n            AMediaCodec_stop(codec_);\n")
+# In direct mode nothing is held back and no surface timestamp is requested.
+swap(BASE + "mediacodec_native.cpp",
+     "                hold=self->two_phase_deferred_ && since>period/2;\n",
+     "                hold=self->two_phase_deferred_ && since>period/2 && !self->direct_output_.load();\n")
+swap(BASE + "mediacodec_native.cpp",
+     "        media_status_t status = pending_output_.surface_time_ns\n"
+     "            ? AMediaCodec_releaseOutputBufferAtTime(codec_,pending_output_.index,pending_output_.surface_time_ns)\n"
+     "            : AMediaCodec_releaseOutputBuffer(codec_,pending_output_.index,true);\n",
+     "        const bool direct=direct_output_.load();\n"
+     "        media_status_t status = (pending_output_.surface_time_ns && !direct)\n"
+     "            ? AMediaCodec_releaseOutputBufferAtTime(codec_,pending_output_.index,pending_output_.surface_time_ns)\n"
+     "            : AMediaCodec_releaseOutputBuffer(codec_,pending_output_.index,true);\n"
+     "        if(direct && status==AMEDIA_OK) direct_frames_.fetch_add(1);\n")
+
+# 8. Run-time switch and status in the timing reports: NFDIRECT0 / NFDIRECT1.
+swap(BASE + "mediacodec_native.cpp",
+     '#include "mediacodec_native.h"\nnamespace {\n',
+     '#include "mediacodec_native.h"\n#include "direct_video_layer.h"\nnamespace {\n')
+swap(BASE + "mediacodec_native.cpp",
+     '            if(got>=5 && std::memcmp(in,"NFSUB",5)==0) { peer=from; peer_ns=now; }\n',
+     '            if(got>=5 && std::memcmp(in,"NFSUB",5)==0) { peer=from; peer_ns=now; }\n'
+     '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0) godot::DirectVideoLayer::wanted.store(in[8]!=\'0\');\n')
+swap(BASE + "mediacodec_native.cpp",
+     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld\\n",seq++,\n',
+     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d\\n",seq++,\n')
+swap(BASE + "mediacodec_native.cpp",
+     "            static_cast<unsigned long long>(ticks),static_cast<long long>(since));\n",
+     "            static_cast<unsigned long long>(ticks),static_cast<long long>(since),\n"
+     "            godot::DirectVideoLayer::engaged_now.load());\n")
+
+# 9. Balanced Pacing on = direct video where possible.
+swap(BASE + "stream_connection.cpp",
+     "    const bool ready=codec ? codec->configure_display_pacing(enabled,queue_capacity,xr_clock) : !enabled;\n",
+     "    const bool ready=codec ? codec->configure_display_pacing(enabled,queue_capacity,xr_clock) : !enabled;\n"
+     "    DirectVideoLayer::attach((ready && enabled && xr_clock) ? codec : nullptr);\n")
+swap(BASE + "stream_connection.cpp",
+     '#include "video/mediacodec_native.h"\n',
+     '#include "video/mediacodec_native.h"\n#include "video/direct_video_layer.h"\n')
+
+# 10. Register the layer class.
+swap("addons/nightfall-stream/src/register_types.cpp",
+     '#ifdef __ANDROID__\n#include "video/pyrowave_decoder.h"\n#endif\n',
+     '#ifdef __ANDROID__\n#include "video/pyrowave_decoder.h"\n#include "video/direct_video_layer.h"\n#endif\n')
+swap("addons/nightfall-stream/src/register_types.cpp",
+     "    GDREGISTER_CLASS(StreamConnection);\n",
+     "    GDREGISTER_CLASS(StreamConnection);\n#ifdef __ANDROID__\n    GDREGISTER_CLASS(DirectVideoLayer);\n#endif\n")
+print("Direct-to-compositor change applied.")
