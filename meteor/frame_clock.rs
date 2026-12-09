@@ -474,6 +474,7 @@ mod worker {
         let mut last_report: Option<Instant> = None;
         let mut latest: Option<[u64; 3]> = None;
         let mut period_ns = 0.0_f64;
+        let mut direct = false;
         let mut session: Option<Session> = None;
         let mut failed_until = Instant::now();
         let mut buffer = [0u8; 512];
@@ -513,6 +514,7 @@ mod worker {
                         }
                         latest = Some(counters);
                         period_ns = period;
+                        direct = parts.get(10) == Some(&"1");
                         last_report = Some(Instant::now());
                         if let Some(session) = &mut session {
                             session.first.get_or_insert(counters);
@@ -556,7 +558,13 @@ mod worker {
                     let arrivals = latest[0].saturating_sub(first[0]) as f64;
                     let refreshes = latest[2].saturating_sub(first[2]) as f64;
                     let on_rate = refreshes > 30.0 && arrivals >= 0.97 * refreshes;
-                    let (new_cap, note) = session.placer.update(seconds(start), circular_mean(&session.window), on_rate);
+                    // With direct video the headset's compositor, not the app's XR poll, picks the
+                    // frame, so the position reported against the XR poll is not a target yet.
+                    let (new_cap, note) = if direct {
+                        (None, "direct video: placement paused".to_string())
+                    } else {
+                        session.placer.update(seconds(start), circular_mean(&session.window), on_rate)
+                    };
                     if let Some(cap) = new_cap {
                         match session.rtss.set(cap) {
                             Ok(()) => log.say(&format!("{note} -> limit {cap:.3}")),

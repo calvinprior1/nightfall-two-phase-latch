@@ -216,12 +216,14 @@ bool DirectVideoLayer::fetch_geometry() {
     }
     const Variant manager_value = main->get("native_xr_renderer");
     const Variant screen = main->get("primary_screen");
+    // A freed object is still an OBJECT variant; its text form is the safe way to tell.
     if (manager_value.get_type() != Variant::OBJECT || screen.get_type() != Variant::OBJECT ||
-            !UtilityFunctions::is_instance_valid(manager_value) || !UtilityFunctions::is_instance_valid(screen)) {
+            manager_value.stringify().begins_with("<Freed") || screen.stringify().begins_with("<Freed")) {
         return false;
     }
     Object *manager = manager_value;
-    if (manager == nullptr || !bool(manager->get("active")) || !manager->has_method("_layer_geometry")) {
+    Object *screen_object = screen;
+    if (manager == nullptr || screen_object == nullptr || !bool(manager->get("active")) || !manager->has_method("_layer_geometry")) {
         return false;
     }
     const Variant result = manager->call("_layer_geometry", screen);
