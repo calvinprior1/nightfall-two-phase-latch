@@ -255,3 +255,32 @@ swap("addons/nightfall-stream/src/register_types.cpp",
      "        DirectVideoLayer::preinstall();\n"
      "        return;\n")
 print("Direct-to-compositor change applied.")
+
+# 11. Direct video: the same two-phase rule, measured against the moment the headset's
+# compositor picks the frame (about 0.32 of a refresh after the app's poll on Quest 3,
+# found by sweeping arrivals through the refresh and marking judder) instead of the poll.
+swap(BASE + "mediacodec_native.cpp",
+     "struct PhaseReporter {\n",
+     "// Where in the refresh (thousandths, after the app's poll) the compositor picks a direct frame.\n"
+     "std::atomic<int> g_pick_permille{320};\n"
+     "struct PhaseReporter {\n")
+swap(BASE + "mediacodec_native.cpp",
+     "                const double edge=std::min(mean,1.0-mean);\n",
+     "                const bool direct=self->direct_output_.load();\n"
+     "                const double pick=direct ? g_pick_permille.load()/1000.0 : 0.0;\n"
+     "                double from_pick=mean-pick;\n"
+     "                if(from_pick<0) from_pick+=1.0;\n"
+     "                const double edge=std::min(from_pick,1.0-from_pick);\n")
+swap(BASE + "mediacodec_native.cpp",
+     "                hold=self->two_phase_deferred_ && since>period/2 && !self->direct_output_.load();\n",
+     "                // With direct video the same holds for the compositor's pick: an output landing\n"
+     "                // in the half refresh before it waits for the next poll, and so for the next pick.\n"
+     "                int64_t since_pick=since-static_cast<int64_t>(pick*static_cast<double>(period));\n"
+     "                if(since_pick<0) since_pick+=period;\n"
+     "                hold=self->two_phase_deferred_ && since_pick>period/2;\n")
+swap(BASE + "mediacodec_native.cpp",
+     "            if(got>=7 && std::memcmp(in,\"NFFLIP\",6)==0",
+     "            if(got>=9 && std::memcmp(in,\"NFPICK\",6)==0 && in[6]>='0' && in[6]<='9' && in[7]>='0' && in[7]<='9' && in[8]>='0' && in[8]<='9')\n"
+     "                g_pick_permille.store((in[6]-'0')*100+(in[7]-'0')*10+(in[8]-'0'));\n"
+     "            if(got>=7 && std::memcmp(in,\"NFFLIP\",6)==0")
+print("Direct two-phase rule applied.")
