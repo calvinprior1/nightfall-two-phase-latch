@@ -220,7 +220,8 @@ swap(BASE + "mediacodec_native.cpp",
 swap(BASE + "mediacodec_native.cpp",
      '            if(got>=5 && std::memcmp(in,"NFSUB",5)==0) { peer=from; peer_ns=now; }\n',
      '            if(got>=5 && std::memcmp(in,"NFSUB",5)==0) { peer=from; peer_ns=now; }\n'
-     '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0) godot::DirectVideoLayer::wanted.store(in[8]!=\'0\');\n')
+     '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0) godot::DirectVideoLayer::wanted.store(in[8]!=\'0\');\n'
+     '            if(got>=7 && std::memcmp(in,"NFFLIP",6)==0 && in[6]>=\'0\' && in[6]<=\'3\') godot::DirectVideoLayer::flip_mode.store(in[6]-\'0\');\n')
 swap(BASE + "mediacodec_native.cpp",
      '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld\\n",seq++,\n',
      '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d %d %d\\n",seq++,\n')
@@ -245,6 +246,12 @@ swap("addons/nightfall-stream/src/register_types.cpp",
      '#ifdef __ANDROID__\n#include "video/pyrowave_decoder.h"\n#include "video/direct_video_layer.h"\n#endif\n')
 swap("addons/nightfall-stream/src/register_types.cpp",
      "    GDREGISTER_CLASS(StreamConnection);\n",
-     "    GDREGISTER_CLASS(StreamConnection);\n#ifdef __ANDROID__\n    GDREGISTER_CLASS(DirectVideoLayer);\n"
+     "    GDREGISTER_CLASS(StreamConnection);\n#ifdef __ANDROID__\n"
      "    DirectVideoLayer::install();\n#endif\n")
+swap("addons/nightfall-stream/src/register_types.cpp",
+     "        pyrowave_warmup_device();\n        return;\n",
+     "        pyrowave_warmup_device();\n"
+     "        GDREGISTER_CLASS(DirectVideoLayer);\n"
+     "        DirectVideoLayer::preinstall();\n"
+     "        return;\n")
 print("Direct-to-compositor change applied.")

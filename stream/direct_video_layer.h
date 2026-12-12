@@ -15,6 +15,7 @@
 #ifdef __ANDROID__
 #include <godot_cpp/classes/open_xr_extension_wrapper_extension.hpp>
 #include <godot_cpp/classes/open_xrapi_extension.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -29,8 +30,15 @@ class DirectVideoLayer : public OpenXRExtensionWrapperExtension {
     GDCLASS(DirectVideoLayer, OpenXRExtensionWrapperExtension)
 
 public:
-    // Once, while the library is initialised (before the XR session starts).
+    // Once at the CORE initialisation level: creates the layer and asks OpenXR for
+    // the optional image-layout extension (used to turn the picture the right way up).
+    static void preinstall();
+    // Once at the SCENE level, before the XR session runs: registers the layer provider.
     static void install();
+    // How the picture is turned the right way up: -1 automatic, 0 nothing,
+    // 1 image-layout extension, 2 negative image rectangle, 3 rotate the layer 180 degrees.
+    static std::atomic<int> flip_mode;
+    Dictionary _get_requested_extensions() override;
     // Main thread. A null codec detaches.
     static void attach(const std::shared_ptr<AndroidMediaCodec> &codec);
     // Run-time switch, settable from any thread.
@@ -58,6 +66,7 @@ private:
 
     std::weak_ptr<AndroidMediaCodec> codec_;
     bool engaged_ = false;
+    bool provider_registered_ = false;
     uint64_t frame_ = 0;
     uint64_t retry_at_frame_ = 0;
     uint64_t show_after_ = 0;
@@ -83,6 +92,7 @@ private:
     uint64_t space_ = 0;
 
     alignas(8) unsigned char layer_storage_[160] = {};
+    alignas(8) unsigned char layout_storage_[32] = {};
 };
 
 } // namespace godot

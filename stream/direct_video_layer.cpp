@@ -32,6 +32,18 @@ constexpr uint64_t XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT_ = 0x00000001;
 constexpr uint64_t XR_SWAPCHAIN_USAGE_SAMPLED_BIT_ = 0x00000020;
 constexpr uint64_t XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT_ = 0x00000040;
 constexpr int32_t XR_EYE_VISIBILITY_BOTH_ = 0;
+constexpr int32_t XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB_ = 1000040000;
+constexpr uint64_t XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB_ = 0x00000001;
+
+struct XrCompositionLayerImageLayoutFB_ {
+    int32_t type;
+    const void *next;
+    uint64_t flags;
+};
+static_assert(sizeof(XrCompositionLayerImageLayoutFB_) == 24, "XrCompositionLayerImageLayoutFB layout");
+
+// Written by the engine when OpenXR is initialised.
+bool g_image_layout_enabled = false;
 
 struct XrSwapchainCreateInfo_ {
     int32_t type;
@@ -94,35 +106,50 @@ std::atomic<bool> DirectVideoLayer::wanted{ true };
 std::atomic<int> DirectVideoLayer::engaged_now{ 0 };
 std::atomic<int> DirectVideoLayer::reason{ 1 };
 std::atomic<int> DirectVideoLayer::detail{ 0 };
+std::atomic<int> DirectVideoLayer::flip_mode{ -1 };
 
-void DirectVideoLayer::install() {
-    // Godot only accepts composition layer providers before the XR session starts,
-    // so this runs once while the library is being initialised.
+Dictionary DirectVideoLayer::_get_requested_extensions() {
+    Dictionary wanted_extensions;
+    wanted_extensions["XR_FB_composition_layer_image_layout"] = reinterpret_cast<uint64_t>(&g_image_layout_enabled);
+    return wanted_extensions;
+}
+
+void DirectVideoLayer::preinstall() {
     if (g_layer != nullptr) {
         return;
     }
     ClassDBSingleton *classes = ClassDBSingleton::get_singleton();
     if (classes == nullptr || !classes->class_exists("DirectVideoLayer") || !classes->class_exists("OpenXRAPIExtension")) {
         reason.store(2);
-        NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
         return;
     }
-    DirectVideoLayer *layer = memnew(DirectVideoLayer);
-    Ref<OpenXRAPIExtension> api = layer->get_openxr_api();
+    g_layer = memnew(DirectVideoLayer);
+    g_layer->register_extension_wrapper();
+}
+
+void DirectVideoLayer::install() {
+    // Godot only accepts composition layer providers before the XR session starts,
+    // so this runs once while the library is being initialised.
+    if (g_layer == nullptr || g_layer->provider_registered_) {
+        if (g_layer == nullptr) {
+            NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
+        }
+        return;
+    }
+    Ref<OpenXRAPIExtension> api = g_layer->get_openxr_api();
     if (api.is_null()) {
         reason.store(3);
         NF_LOGE("DirectVideo", "OpenXR is not available; using the normal video path");
-        memdelete(layer);
         return;
     }
-    api->register_composition_layer_provider(layer);
-    g_layer = layer;
+    api->register_composition_layer_provider(g_layer);
+    g_layer->provider_registered_ = true;
     reason.store(22); // installed, no stream has asked for it yet
-    NF_LOG("DirectVideo", "Installed as a composition layer provider");
+    NF_LOG("DirectVideo", "Installed as a composition layer provider (image layout extension: %d)", g_image_layout_enabled ? 1 : 0);
 }
 
 void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
-    if (g_layer == nullptr) {
+    if (g_layer == nullptr || !g_layer->provider_registered_) {
         return;
     }
     if (g_layer->engaged_) {
@@ -381,15 +408,41 @@ uint64_t DirectVideoLayer::_get_composition_layer(int32_t p_index) {
     if (p_index != 0 || !engaged_ || swapchain_ == nullptr) {
         return 0;
     }
+    // A decoder surface arrives upside down on this runtime; turn it the right way up.
+    int flip = flip_mode.load();
+    if (flip < 0) {
+        flip = g_image_layout_enabled ? 1 : 2;
+    }
+    detail.store((g_image_layout_enabled ? 10 : 0) + flip);
     XrSwapchainSubImage_ image{};
     image.swapchain = swapchain_;
     image.width = swapchain_width_;
     image.height = swapchain_height_;
+    if (flip == 2) {
+        image.y = swapchain_height_;
+        image.height = -swapchain_height_;
+    }
     XrPosef_ pose{ pose_[0], pose_[1], pose_[2], pose_[3], pose_[4], pose_[5], pose_[6] };
+    if (flip == 3) {
+        // Rotate half a turn about the layer's own forward axis.
+        pose.qx = pose_[1];
+        pose.qy = -pose_[0];
+        pose.qz = pose_[3];
+        pose.qw = -pose_[2];
+    }
+    const void *chain = nullptr;
+    if (flip == 1) {
+        XrCompositionLayerImageLayoutFB_ *layout = reinterpret_cast<XrCompositionLayerImageLayoutFB_ *>(layout_storage_);
+        layout->type = XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB_;
+        layout->next = nullptr;
+        layout->flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB_;
+        chain = layout;
+    }
     std::memset(layer_storage_, 0, sizeof(layer_storage_));
     if (curved_) {
         XrCompositionLayerCylinderKHR_ *layer = reinterpret_cast<XrCompositionLayerCylinderKHR_ *>(layer_storage_);
         layer->type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR_;
+        layer->next = chain;
         layer->space = reinterpret_cast<void *>(space_);
         layer->eyeVisibility = XR_EYE_VISIBILITY_BOTH_;
         layer->subImage = image;
@@ -400,6 +453,7 @@ uint64_t DirectVideoLayer::_get_composition_layer(int32_t p_index) {
     } else {
         XrCompositionLayerQuad_ *layer = reinterpret_cast<XrCompositionLayerQuad_ *>(layer_storage_);
         layer->type = XR_TYPE_COMPOSITION_LAYER_QUAD_;
+        layer->next = chain;
         layer->space = reinterpret_cast<void *>(space_);
         layer->eyeVisibility = XR_EYE_VISIBILITY_BOTH_;
         layer->subImage = image;
