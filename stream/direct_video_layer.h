@@ -14,6 +14,7 @@
 // is on, and can be switched off at run time (see DirectVideoLayer::wanted).
 #ifdef __ANDROID__
 #include <godot_cpp/classes/open_xr_extension_wrapper_extension.hpp>
+#include <godot_cpp/classes/open_xrapi_extension.hpp>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -28,6 +29,8 @@ class DirectVideoLayer : public OpenXRExtensionWrapperExtension {
     GDCLASS(DirectVideoLayer, OpenXRExtensionWrapperExtension)
 
 public:
+    // Once, while the library is initialised (before the XR session starts).
+    static void install();
     // Main thread. A null codec detaches.
     static void attach(const std::shared_ptr<AndroidMediaCodec> &codec);
     // Run-time switch, settable from any thread.
@@ -46,7 +49,7 @@ protected:
     static void _bind_methods() {}
 
 private:
-    bool try_register();
+    bool resolve_functions(const Ref<OpenXRAPIExtension> &api);
     bool step();
     bool fetch_geometry();
     bool ensure_swapchain(uint64_t session, int width, int height);
@@ -54,7 +57,6 @@ private:
     void disengage(AndroidMediaCodec *codec, const char *why);
 
     std::weak_ptr<AndroidMediaCodec> codec_;
-    bool registered_ = false;
     bool engaged_ = false;
     uint64_t frame_ = 0;
     uint64_t retry_at_frame_ = 0;

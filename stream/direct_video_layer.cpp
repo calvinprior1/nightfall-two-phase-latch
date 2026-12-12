@@ -95,22 +95,35 @@ std::atomic<int> DirectVideoLayer::engaged_now{ 0 };
 std::atomic<int> DirectVideoLayer::reason{ 1 };
 std::atomic<int> DirectVideoLayer::detail{ 0 };
 
+void DirectVideoLayer::install() {
+    // Godot only accepts composition layer providers before the XR session starts,
+    // so this runs once while the library is being initialised.
+    if (g_layer != nullptr) {
+        return;
+    }
+    ClassDBSingleton *classes = ClassDBSingleton::get_singleton();
+    if (classes == nullptr || !classes->class_exists("DirectVideoLayer") || !classes->class_exists("OpenXRAPIExtension")) {
+        reason.store(2);
+        NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
+        return;
+    }
+    DirectVideoLayer *layer = memnew(DirectVideoLayer);
+    Ref<OpenXRAPIExtension> api = layer->get_openxr_api();
+    if (api.is_null()) {
+        reason.store(3);
+        NF_LOGE("DirectVideo", "OpenXR is not available; using the normal video path");
+        memdelete(layer);
+        return;
+    }
+    api->register_composition_layer_provider(layer);
+    g_layer = layer;
+    reason.store(22); // installed, no stream has asked for it yet
+    NF_LOG("DirectVideo", "Installed as a composition layer provider");
+}
+
 void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
     if (g_layer == nullptr) {
-        if (!codec) {
-            return;
-        }
-        ClassDBSingleton *classes = ClassDBSingleton::get_singleton();
-        if (classes == nullptr || !classes->class_exists("DirectVideoLayer") || !classes->class_exists("OpenXRAPIExtension")) {
-            reason.store(2);
-            static bool said = false;
-            if (!said) {
-                NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
-                said = true;
-            }
-            return;
-        }
-        g_layer = memnew(DirectVideoLayer);
+        return;
     }
     if (g_layer->engaged_) {
         auto previous = g_layer->codec_.lock();
@@ -118,33 +131,20 @@ void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
     }
     g_layer->codec_ = codec;
     g_layer->retry_at_frame_ = 0;
-    if (codec) {
-        reason.store(20); // attached, waiting for the first poll from the XR frame loop
-        g_layer->try_register();
-    } else {
-        reason.store(21); // pacing is not active in the stream
-    }
+    reason.store(codec ? 20 : 21);
 }
 
-bool DirectVideoLayer::try_register() {
-    if (registered_) {
+bool DirectVideoLayer::resolve_functions(const Ref<OpenXRAPIExtension> &api) {
+    if (pfn_create_ != nullptr && pfn_destroy_ != nullptr) {
         return true;
-    }
-    Ref<OpenXRAPIExtension> api = get_openxr_api();
-    if (api.is_null()) {
-        reason.store(3);
-        return false;
     }
     pfn_create_ = reinterpret_cast<void *>(api->get_instance_proc_addr("xrCreateSwapchainAndroidSurfaceKHR"));
     pfn_destroy_ = reinterpret_cast<void *>(api->get_instance_proc_addr("xrDestroySwapchain"));
     if (pfn_create_ == nullptr || pfn_destroy_ == nullptr) {
-        NF_LOGE("DirectVideo", "Android surface swapchains are not available on this runtime");
-        reason.store(4);
+        pfn_create_ = nullptr;
+        pfn_destroy_ = nullptr;
         return false;
     }
-    api->register_composition_layer_provider(this);
-    registered_ = true;
-    NF_LOG("DirectVideo", "Registered as a composition layer provider");
     return true;
 }
 
@@ -296,7 +296,10 @@ bool DirectVideoLayer::fetch_geometry() {
 
 bool DirectVideoLayer::step() {
     ++frame_;
-    if (retired_swapchain_ != nullptr && frame_ >= retire_at_frame_) {
+    if (codec_.expired() && !engaged_ && retired_swapchain_ == nullptr) {
+        return false; // nothing streaming: stay out of the way
+    }
+    if (retired_swapchain_ != nullptr && pfn_destroy_ != nullptr && frame_ >= retire_at_frame_) {
         reinterpret_cast<PfnDestroySwapchain>(pfn_destroy_)(retired_swapchain_);
         retired_swapchain_ = nullptr;
     }
@@ -315,6 +318,11 @@ bool DirectVideoLayer::step() {
     if (api.is_null()) {
         disengage(codec.get(), "OpenXR is not running");
         reason.store(3);
+        return false;
+    }
+    if (!resolve_functions(api)) {
+        disengage(codec.get(), "no surface swapchains on this runtime");
+        reason.store(4);
         return false;
     }
     const uint64_t session = api->get_session();

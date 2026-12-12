@@ -245,5 +245,6 @@ swap("addons/nightfall-stream/src/register_types.cpp",
      '#ifdef __ANDROID__\n#include "video/pyrowave_decoder.h"\n#include "video/direct_video_layer.h"\n#endif\n')
 swap("addons/nightfall-stream/src/register_types.cpp",
      "    GDREGISTER_CLASS(StreamConnection);\n",
-     "    GDREGISTER_CLASS(StreamConnection);\n#ifdef __ANDROID__\n    GDREGISTER_CLASS(DirectVideoLayer);\n#endif\n")
+     "    GDREGISTER_CLASS(StreamConnection);\n#ifdef __ANDROID__\n    GDREGISTER_CLASS(DirectVideoLayer);\n"
+     "    DirectVideoLayer::install();\n#endif\n")
 print("Direct-to-compositor change applied.")
