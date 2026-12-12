@@ -102,7 +102,7 @@ godot::DirectVideoLayer *g_layer = nullptr;
 
 namespace godot {
 
-std::atomic<bool> DirectVideoLayer::wanted{ true };
+std::atomic<bool> DirectVideoLayer::wanted{ false }; // off unless switched on with NFDIRECT1: it juddered in play
 std::atomic<int> DirectVideoLayer::engaged_now{ 0 };
 std::atomic<int> DirectVideoLayer::reason{ 1 };
 std::atomic<int> DirectVideoLayer::detail{ 0 };
