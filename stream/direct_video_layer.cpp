@@ -92,6 +92,8 @@ namespace godot {
 
 std::atomic<bool> DirectVideoLayer::wanted{ true };
 std::atomic<int> DirectVideoLayer::engaged_now{ 0 };
+std::atomic<int> DirectVideoLayer::reason{ 1 };
+std::atomic<int> DirectVideoLayer::detail{ 0 };
 
 void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
     if (g_layer == nullptr) {
@@ -100,6 +102,7 @@ void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
         }
         ClassDBSingleton *classes = ClassDBSingleton::get_singleton();
         if (classes == nullptr || !classes->class_exists("DirectVideoLayer") || !classes->class_exists("OpenXRAPIExtension")) {
+            reason.store(2);
             static bool said = false;
             if (!said) {
                 NF_LOGE("DirectVideo", "Not available with this engine build; using the normal video path");
@@ -116,7 +119,10 @@ void DirectVideoLayer::attach(const std::shared_ptr<AndroidMediaCodec> &codec) {
     g_layer->codec_ = codec;
     g_layer->retry_at_frame_ = 0;
     if (codec) {
+        reason.store(20); // attached, waiting for the first poll from the XR frame loop
         g_layer->try_register();
+    } else {
+        reason.store(21); // pacing is not active in the stream
     }
 }
 
@@ -126,12 +132,14 @@ bool DirectVideoLayer::try_register() {
     }
     Ref<OpenXRAPIExtension> api = get_openxr_api();
     if (api.is_null()) {
+        reason.store(3);
         return false;
     }
     pfn_create_ = reinterpret_cast<void *>(api->get_instance_proc_addr("xrCreateSwapchainAndroidSurfaceKHR"));
     pfn_destroy_ = reinterpret_cast<void *>(api->get_instance_proc_addr("xrDestroySwapchain"));
     if (pfn_create_ == nullptr || pfn_destroy_ == nullptr) {
         NF_LOGE("DirectVideo", "Android surface swapchains are not available on this runtime");
+        reason.store(4);
         return false;
     }
     api->register_composition_layer_provider(this);
@@ -194,18 +202,22 @@ bool DirectVideoLayer::ensure_swapchain(uint64_t session, int width, int height)
     const int32_t result = reinterpret_cast<PfnCreateSurfaceSwapchain>(pfn_create_)(reinterpret_cast<void *>(session), &info, &swapchain, &surface);
     if (result < 0 || swapchain == nullptr || surface == nullptr) {
         NF_LOGE("DirectVideo", "xrCreateSwapchainAndroidSurfaceKHR failed: %d", result);
+        reason.store(14);
+        detail.store(result);
         return false;
     }
     JavaVM *vm = nightfall_get_jvm();
     JNIEnv *env = nullptr;
     if (vm == nullptr || (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK && vm->AttachCurrentThread(&env, nullptr) != JNI_OK) || env == nullptr) {
         NF_LOGE("DirectVideo", "No Java environment on this thread");
+        reason.store(15);
         reinterpret_cast<PfnDestroySwapchain>(pfn_destroy_)(swapchain);
         return false;
     }
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     if (window == nullptr) {
         NF_LOGE("DirectVideo", "The compositor's surface could not be opened");
+        reason.store(16);
         reinterpret_cast<PfnDestroySwapchain>(pfn_destroy_)(swapchain);
         return false;
     }
@@ -222,6 +234,7 @@ bool DirectVideoLayer::fetch_geometry() {
     SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
     Node *main = tree != nullptr ? tree->get_current_scene() : nullptr;
     if (main == nullptr) {
+        reason.store(8);
         return false;
     }
     const Variant manager_value = main->get("native_xr_renderer");
@@ -229,20 +242,27 @@ bool DirectVideoLayer::fetch_geometry() {
     // A freed object is still an OBJECT variant; its text form is the safe way to tell.
     if (manager_value.get_type() != Variant::OBJECT || screen.get_type() != Variant::OBJECT ||
             manager_value.stringify().begins_with("<Freed") || screen.stringify().begins_with("<Freed")) {
+        reason.store(9);
+        detail.store(int(manager_value.get_type()) * 100 + int(screen.get_type()));
         return false;
     }
     Object *manager = manager_value;
     Object *screen_object = screen;
     if (manager == nullptr || screen_object == nullptr || !bool(manager->get("active")) || !manager->has_method("_layer_geometry")) {
+        reason.store(10);
+        detail.store((manager == nullptr ? 1 : 0) + (screen_object == nullptr ? 2 : 0));
         return false;
     }
     const Variant result = manager->call("_layer_geometry", screen);
     if (result.get_type() != Variant::DICTIONARY) {
+        reason.store(11);
+        detail.store(int(result.get_type()));
         return false;
     }
     const Dictionary geometry = result;
     const int curvature = int(geometry.get("curvature", 0));
     if (curvature >= 3) {
+        reason.store(12);
         return false; // sphere screens are not supported here
     }
     Transform3D transform = geometry.get("transform", Transform3D());
@@ -267,7 +287,11 @@ bool DirectVideoLayer::fetch_geometry() {
     central_angle_ = float(double(geometry.get("central_angle", 0.0)));
     curved_ = curvature > 0;
     sort_order_ = int(geometry.get("sort_order", 1));
-    return width_m_ > 0.0f && height_m_ > 0.0f;
+    if (!(width_m_ > 0.0f && height_m_ > 0.0f)) {
+        reason.store(13);
+        return false;
+    }
+    return true;
 }
 
 bool DirectVideoLayer::step() {
@@ -279,21 +303,25 @@ bool DirectVideoLayer::step() {
     std::shared_ptr<AndroidMediaCodec> codec = codec_.lock();
     if (!codec) {
         disengage(nullptr, "the stream ended");
+        reason.store(5);
         return false;
     }
     if (!wanted.load()) {
         disengage(codec.get(), "switched off");
+        reason.store(6);
         return false;
     }
     Ref<OpenXRAPIExtension> api = get_openxr_api();
     if (api.is_null()) {
         disengage(codec.get(), "OpenXR is not running");
+        reason.store(3);
         return false;
     }
     const uint64_t session = api->get_session();
     space_ = api->get_play_space();
     if (session == 0 || space_ == 0) {
         disengage(codec.get(), "no XR session");
+        reason.store(7);
         return false;
     }
     if (engaged_ && session != session_) {
@@ -307,6 +335,8 @@ bool DirectVideoLayer::step() {
     const int height = codec->direct_height();
     if (width <= 0 || height <= 0) {
         disengage(codec.get(), "unknown video size");
+        reason.store(17);
+        detail.store(width * 10000 + height);
         return false;
     }
     if (engaged_ && (width != swapchain_width_ || height != swapchain_height_)) {
@@ -322,6 +352,7 @@ bool DirectVideoLayer::step() {
         }
         if (!codec->set_direct_output(window_)) {
             retry_at_frame_ = frame_ + 300;
+            reason.store(18);
             return false;
         }
         engaged_ = true;
@@ -329,7 +360,9 @@ bool DirectVideoLayer::step() {
         show_after_ = codec->direct_frames() + 2;
         NF_LOG("DirectVideo", "Decoder now renders straight to the compositor (%dx%d)", width, height);
     }
-    return codec->direct_frames() >= show_after_;
+    const bool showing = codec->direct_frames() >= show_after_;
+    reason.store(showing ? 0 : 19);
+    return showing;
 }
 
 int32_t DirectVideoLayer::_get_composition_layer_count() {

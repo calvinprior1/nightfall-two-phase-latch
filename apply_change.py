@@ -223,11 +223,12 @@ swap(BASE + "mediacodec_native.cpp",
      '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0) godot::DirectVideoLayer::wanted.store(in[8]!=\'0\');\n')
 swap(BASE + "mediacodec_native.cpp",
      '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld\\n",seq++,\n',
-     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d\\n",seq++,\n')
+     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d %d %d\\n",seq++,\n')
 swap(BASE + "mediacodec_native.cpp",
      "            static_cast<unsigned long long>(ticks),static_cast<long long>(since));\n",
      "            static_cast<unsigned long long>(ticks),static_cast<long long>(since),\n"
-     "            godot::DirectVideoLayer::engaged_now.load());\n")
+     "            godot::DirectVideoLayer::engaged_now.load(),godot::DirectVideoLayer::reason.load(),\n"
+     "            godot::DirectVideoLayer::detail.load());\n")
 
 # 9. Balanced Pacing on = direct video where possible.
 swap(BASE + "stream_connection.cpp",

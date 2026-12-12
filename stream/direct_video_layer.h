@@ -34,6 +34,9 @@ public:
     static std::atomic<bool> wanted;
     // 1 while the decoder is rendering into the compositor's surface.
     static std::atomic<int> engaged_now;
+    // Why it is not engaged (0 = engaged or nothing to report), and a detail value.
+    static std::atomic<int> reason;
+    static std::atomic<int> detail;
 
     int32_t _get_composition_layer_count() override;
     uint64_t _get_composition_layer(int32_t p_index) override;
