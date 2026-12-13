@@ -202,6 +202,11 @@ source is the next step for a public release.
   resize, Sharp Distance, room alignment, levelling a tilted screen, tone mapper and layout
   restore. 17 checks, all pass.
 - Composed APK: 626 index entries consistent with their files; zipalign and v3 signature verified.
+- Update 2: suite again all 87 pass; `test_retro_scene.gd` now also covers the hint, Silver and Wood
+  alignment, CRT Corner on a second screen, the three times, the lamp fade, the pad and set split,
+  Silver in the room (all pass, headless and rendered with the Compatibility renderer). Composed
+  APK: 647 index entries consistent. `NightfallSmooth.ps1` could not be run here (no PowerShell in
+  this environment): reviewed by hand, brace-balanced; first run on Windows is its real test.
 - **Not yet run on a headset**: frame time with the projection layer on (TV in passthrough, room),
   comfort at 0.62 m, brightness (`RetroScene.exposure`), passthrough edges around the set.
 
