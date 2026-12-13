@@ -9,8 +9,8 @@ library (build 13).
 
 Put `installer/Install-Nightfall-Retro.cmd` and `.py` in the folder that holds
 `Nightfall-Android-v0.9.2-arm64-v8a.apk` and `uber-apk-signer-1.3.0.jar`, then run the `.cmd`.
-It downloads the overlay and the build 13 library from this repository's releases when they are
-not beside it, checks every file's SHA-256, builds the app, signs it and installs it in place
+It downloads the overlay (`dist/Nightfall-Retro-Overlay.zip`, from this branch) and the build 13
+library (release build-13) when they are not beside it, checks every file's SHA-256, builds the app, signs it and installs it in place
 (settings and Meteor pairing kept).
 
 In the headset: Settings (gear) > TV Set; Display > Background > 90s Room; Settings > TV Set >
