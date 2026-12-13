@@ -1,11 +1,18 @@
-<#
+﻿<#
 Nightfall Smooth Setup
 Makes Nightfall + Meteor streaming steady on a Windows PC:
   1. Host settings: virtual monitor in 1000 Hz mode, encoder at high (not realtime) GPU priority,
      and the host's own frame limiter off when RivaTuner is doing the limiting.
   2. RivaTuner frame limit set just above the stream rate (for example 72.006 for a 72 fps stream).
-  3. A small background watcher that sets the stream's virtual monitor to its highest refresh rate
-     every time a stream starts (Windows otherwise brings it back at 60 Hz).
+  3. A small background watcher (a scheduled task at sign-in, with administrator rights so it may
+     change RivaTuner's limit) that
+     - sets the stream's virtual monitor to its highest refresh rate whenever a stream starts
+       (Windows otherwise brings it back at 60 Hz);
+     - listens to the headset's timing reports, measures the headset's real refresh rate against
+       this PC's clock, and keeps RivaTuner's limit 0.005 fps above it, live while you play. It
+       follows the stream rate when you switch 72 / 90 / 120 Hz;
+     - writes a frame report (frames.txt): frames the headset never got, per minute, and whether
+       the network lost any. If it lost none, the hitch came from the game or the PC.
 Everything it changes is recorded and "uninstall" puts it back.
 
   NightfallSmooth.ps1 -Mode install [-Fps 72]
@@ -28,6 +35,10 @@ $StatePath = Join-Path $Home2 'state.json'
 $LogPath = Join-Path $Home2 'log.txt'
 $InstalledScript = Join-Path $Home2 'NightfallSmooth.ps1'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$TaskName = 'NightfallSmooth'
+$FramesPath = Join-Path $Home2 'frames.txt'
+$HeadsetPort = 47951
+$Margin = 0.005
 
 $Native = @'
 using System;
@@ -278,6 +289,49 @@ function Get-StreamFps([string]$ConfigPath) {
     return 0
 }
 
+function Read-Tail([string]$Path, [int]$Bytes) {
+    if (-not (Test-Path $Path)) { return '' }
+    try {
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $take = [Math]::Min($stream.Length, $Bytes)
+            $stream.Seek(-$take, 'End') | Out-Null
+            $buffer = New-Object byte[] $take
+            $read = $stream.Read($buffer, 0, $take)
+            return [Text.Encoding]::UTF8.GetString($buffer, 0, $read)
+        } finally { $stream.Close() }
+    } catch { return '' }
+}
+
+function Get-MeteorLog { return (Join-Path $env:LOCALAPPDATA 'Nightfall Meteor\meteor.log') }
+
+# Last headset address Nightfall Meteor saw (its log names each streaming headset).
+function Get-HeadsetAddress {
+    $tail = Read-Tail (Get-MeteorLog) 2mb
+    foreach ($pattern in @('video tap \[(?:::ffff:)?([0-9.]+)\]', 'Discovery probe from \[(?:::ffff:)?([0-9.]+)\]')) {
+        $found = [regex]::Matches($tail, $pattern)
+        if ($found.Count -gt 0) { return $found[$found.Count - 1].Groups[1].Value }
+    }
+    return $null
+}
+
+# Meteor's running totals of video frames, incomplete frames and dropped packets.
+function Get-StreamLoss {
+    $found = [regex]::Matches((Read-Tail (Get-MeteorLog) 256kb), 'totals (\d+) / (\d+) / (\d+)')
+    if ($found.Count -eq 0) { return $null }
+    $last = $found[$found.Count - 1]
+    return @([long]$last.Groups[1].Value, [long]$last.Groups[2].Value, [long]$last.Groups[3].Value)
+}
+
+function Register-WatcherTask {
+    $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $InstalledScript + '" -Mode watch'
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $out = & schtasks.exe /Create /TN $TaskName /SC ONLOGON /RL HIGHEST /RU $user /IT /TR $command /F 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ('Could not create the sign-in task: ' + ($out -join ' ')) }
+}
+
+function Remove-WatcherTask { & schtasks.exe /Delete /TN $TaskName /F 2>&1 | Out-Null }
+
 function Get-RtssLimit([string]$RtssDir) {
     Use-Native
     $profilePath = Join-Path $RtssDir 'Profiles\Global'
@@ -329,6 +383,8 @@ function Stop-Watcher {
 }
 
 function Start-Watcher {
+    & schtasks.exe /Run /TN $TaskName 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return }
     $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $InstalledScript + '" -Mode watch'
     Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden | Out-Null
 }
@@ -387,11 +443,13 @@ function Invoke-Install {
     }
 
     if ((Resolve-Path $PSCommandPath).Path -ne $InstalledScript) { Copy-Item -Path $PSCommandPath -Destination $InstalledScript -Force }
-    $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $InstalledScript + '" -Mode watch'
-    Set-ItemProperty -Path $RunKey -Name $AppName -Value $command
+    Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue   # older versions started from here
+    Register-WatcherTask
     Stop-Watcher
     Start-Watcher
-    Say 'Watcher: installed. It sets the stream monitor to its highest refresh rate whenever a stream starts.'
+    Say 'Watcher: installed (starts at sign-in). It keeps the stream monitor at its highest refresh rate,'
+    Say '         measures the headset and keeps the frame limit just above its real refresh rate,'
+    Say ('         and writes a frame report to ' + $FramesPath)
     Say ''
     Say 'NEXT: quit Nightfall Meteor and open it again so it reads the new settings.'
     Say 'While playing, keep other windows closed or minimised on the PC.'
@@ -403,6 +461,7 @@ function Invoke-Uninstall {
     Say ''
     Stop-Watcher
     Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue
+    Remove-WatcherTask
     $state = Read-State
     if ($state) {
         if ($state.configPath -and (Test-Path $state.configPath)) {
@@ -442,8 +501,8 @@ function Invoke-Status {
         $limit = Get-RtssLimit $rtss
         Say ('RivaTuner frame limit: {0:N3} fps; running: {1}' -f ($limit[0] / [double]$limit[1]), [bool](Get-Process -Name 'RTSS' -ErrorAction SilentlyContinue))
     } else { Say 'RivaTuner: not found.' }
-    $run = (Get-ItemProperty -Path $RunKey -ErrorAction SilentlyContinue).$AppName
-    Say ('Watcher starts at sign-in: ' + [bool]$run)
+    & schtasks.exe /Query /TN $TaskName 2>&1 | Out-Null
+    Say ('Watcher starts at sign-in: ' + ($LASTEXITCODE -eq 0))
     $watching = $false
     foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue)) {
         if (($process.CommandLine -match 'NightfallSmooth\.ps1') -and ($process.CommandLine -match '-Mode\s+watch')) { $watching = $true }
@@ -457,10 +516,75 @@ function Invoke-Status {
         if (($parts[1] + ' ' + $parts[2] + ' ' + $parts[3]) -match $DisplayMatch) { $mark = '   <-- stream monitor' }
         Say ('Display {0}: {1} Hz now, {2} Hz highest | {3} | {4}{5}' -f $parts[0], [NfNative]::CurrentRefresh($parts[0]), [NfNative]::HighestRefresh($parts[0]), $parts[1], $parts[2], $mark)
     }
+    if (Test-Path $FramesPath) {
+        Say ''
+        Say 'Frame report (last lines):'
+        Get-Content $FramesPath -Tail 8 | ForEach-Object { Say ('  ' + $_) }
+    }
     if (Test-Path $LogPath) {
         Say ''
         Say 'Last log lines:'
         Get-Content $LogPath -Tail 8 | ForEach-Object { Say ('  ' + $_) }
+    }
+}
+
+# Measures the headset's refresh rate in this PC's time from its timing reports (NFPH1, sent by
+# Nightfall's two-phase latch build 3 and later while display pacing is on). Each report carries
+# the headset's clock and how many refreshes it has made. Two fits:
+#   - headset clock against this PC's clock, from the earliest-arriving reports (network delay
+#     only ever adds, so the lower edge follows the true clock relationship);
+#   - refreshes against the headset's own clock, from the 30-second stretches with the most
+#     refreshes (a missed app frame only ever removes one).
+# refresh in PC time = refreshes per headset second / (PC seconds per headset second).
+class HeadsetClock {
+    [System.Collections.Generic.List[double[]]]$Points = (New-Object 'System.Collections.Generic.List[double[]]')
+    [double]$Nominal = 0
+    [long]$LastTicks = -1
+
+    [void] Add([double]$pc, [double]$hs, [long]$ticks, [double]$periodNs) {
+        $nom = [Math]::Round(1e9 / $periodNs)
+        if (($nom -ne $this.Nominal) -or ($ticks -lt $this.LastTicks)) { $this.Points.Clear(); $this.Nominal = $nom }
+        $this.LastTicks = $ticks
+        $this.Points.Add(@($pc, $hs, [double]$ticks))
+        while (($this.Points.Count -gt 0) -and (($pc - $this.Points[0][0]) -gt 600)) { $this.Points.RemoveAt(0) }
+    }
+
+    [double] Span() { if ($this.Points.Count -lt 2) { return 0 }; return $this.Points[$this.Points.Count - 1][0] - $this.Points[0][0] }
+
+    # 0 until there is enough to measure (at least 2 minutes).
+    [double] RefreshInPcTime() {
+        if ($this.Span() -lt 120) { return 0 }
+        # lower edge of (pc - hs) in 10-second bins, then a straight line through the bin minima
+        $bins = @{}
+        foreach ($p in $this.Points) {
+            $key = [Math]::Floor($p[1] / 10.0)
+            $off = $p[0] - $p[1]
+            if ((-not $bins.ContainsKey($key)) -or ($off -lt $bins[$key][1])) { $bins[$key] = @($p[1], $off) }
+        }
+        if ($bins.Count -lt 8) { return 0 }
+        $n = 0; $sx = 0.0; $sy = 0.0; $sxx = 0.0; $sxy = 0.0
+        foreach ($v in $bins.Values) { $x = $v[0]; $y = $v[1]; $n++; $sx += $x; $sy += $y; $sxx += $x * $x; $sxy += $x * $y }
+        $den = $n * $sxx - $sx * $sx
+        if ([Math]::Abs($den) -lt 1e-9) { return 0 }
+        $slopeOff = ($n * $sxy - $sx * $sy) / $den          # d(pc - hs)/d(hs)
+        $pcPerHs = 1.0 + $slopeOff
+        # refreshes per headset second, best 30-second stretches
+        $rates = New-Object 'System.Collections.Generic.List[double]'
+        $start = 0
+        for ($i = 1; $i -lt $this.Points.Count; $i++) {
+            $dt = $this.Points[$i][1] - $this.Points[$start][1]
+            if ($dt -ge 30) {
+                $rates.Add(($this.Points[$i][2] - $this.Points[$start][2]) / $dt)
+                $start = $i
+            }
+        }
+        if ($rates.Count -lt 3) { return 0 }
+        $sorted = $rates | Sort-Object -Descending
+        $take = [Math]::Max(1, [int][Math]::Floor($sorted.Count * 0.3))
+        $rateHs = ($sorted | Select-Object -First $take | Measure-Object -Average).Average
+        $result = $rateHs / $pcPerHs
+        if ([Math]::Abs($result - $this.Nominal) -gt 0.05) { return 0 }     # implausible: ignore
+        return $result
     }
 }
 
@@ -471,28 +595,128 @@ function Invoke-Watch {
     Use-Native
     Write-Log 'watcher started'
     $retryAfter = @{}
+    $rtss = Find-Rtss
+    $config = Find-HostConfig
+    $udp = New-Object System.Net.Sockets.UdpClient 0
+    $udp.Client.Blocking = $false
+    # Windows reports an unreachable headset as an error on the next receive; ignore those.
+    try { [void]$udp.Client.IOControl(-1744830452, [byte[]](0, 0, 0, 0), $null) } catch { }
+    $hello = [Text.Encoding]::ASCII.GetBytes('NFSUB1')
+    $clock = [HeadsetClock]::new()
+    $freq = [double][Diagnostics.Stopwatch]::Frequency
+    $address = $null
+    $lastAddressCheck = [datetime]::MinValue
+    $lastHello = [datetime]::MinValue
+    $lastReport = [datetime]::MinValue
+    $lastDecision = Get-Date
+    $lastFrames = Get-Date
+    $lastHostRate = 0
+    $pending = 0.0
+    $first = $null; $latest = $null
+    $lossFirst = $null
+    $endpoint = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any), 0
+    $buffer = New-Object byte[] 512
     while ($true) {
         try {
             if (-not (Test-HostRunning)) { Start-Sleep -Seconds 10; continue }
-            foreach ($display in @(Get-StreamDisplays)) {
-                $name = $display.Name
-                if ($retryAfter.ContainsKey($name) -and ((Get-Date) -lt $retryAfter[$name])) { continue }
-                $now = [NfNative]::CurrentRefresh($name)
-                $best = [NfNative]::HighestRefresh($name)
-                if (($best -gt 0) -and ($now -gt 0) -and ($now -lt $best)) {
-                    $result = [NfNative]::SetRefresh($name, $best)
-                    if ($result -eq 0) { Write-Log ("stream monitor $name set from $now Hz to $best Hz") }
-                    else {
-                        Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); trying again in a minute")
-                        $retryAfter[$name] = (Get-Date).AddSeconds(60)
+            $now = Get-Date
+            # 1. the stream monitor's refresh rate
+            if ($true) {
+                foreach ($display in @(Get-StreamDisplays)) {
+                    $name = $display.Name
+                    if ($retryAfter.ContainsKey($name) -and ($now -lt $retryAfter[$name])) { continue }
+                    $cur = [NfNative]::CurrentRefresh($name)
+                    $best = [NfNative]::HighestRefresh($name)
+                    if (($best -gt 0) -and ($cur -gt 0) -and ($cur -lt $best)) {
+                        $result = [NfNative]::SetRefresh($name, $best)
+                        if ($result -eq 0) { Write-Log ("stream monitor $name set from $cur Hz to $best Hz") }
+                        else { Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); trying again in a minute"); $retryAfter[$name] = $now.AddSeconds(60) }
                     }
                 }
+            }
+            # 2. the headset's reports
+            if (($now - $lastAddressCheck).TotalSeconds -ge 10) { $address = Get-HeadsetAddress; $lastAddressCheck = $now }
+            if ($address -and (($now - $lastHello).TotalSeconds -ge 1)) {
+                try { [void]$udp.Send($hello, $hello.Length, $address, $HeadsetPort) } catch { }
+                $lastHello = $now
+            }
+            $deadline = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $deadline) {
+                $got = $false
+                while ($udp.Available -gt 0) {
+                    try { $data = $udp.Receive([ref]$endpoint) } catch { break }
+                    $pc = [Diagnostics.Stopwatch]::GetTimestamp() / $freq
+                    $text = [Text.Encoding]::ASCII.GetString($data)
+                    if (-not $text.StartsWith('NFPH1 ')) { continue }
+                    $parts = $text.Trim() -split '\s+'
+                    if ($parts.Count -lt 9) { continue }
+                    $hsNs = [double]$parts[2]; $period = [double]$parts[3]
+                    $arrivals = [long]$parts[6]; $held = [long]$parts[7]; $ticks = [long]$parts[8]
+                    $clock.Add($pc, $hsNs / 1e9, $ticks, $period)
+                    $counters = @($arrivals, $held, $ticks)
+                    if (($null -ne $latest) -and ($arrivals -lt $latest[0])) { $first = $null }
+                    $latest = $counters
+                    if ($null -eq $first) { $first = $counters; $lossFirst = Get-StreamLoss }
+                    $lastReport = Get-Date
+                    $got = $true
+                }
+                if (-not $got) { Start-Sleep -Milliseconds 100 }
+            }
+            $now = Get-Date
+            $reporting = ($now - $lastReport).TotalSeconds -lt 5
+            # 3. the frame limit
+            if ($rtss -and (($now - $lastDecision).TotalSeconds -ge 30)) {
+                $lastDecision = $now
+                $target = 0.0
+                $why = ''
+                if ($reporting -and ($clock.Nominal -gt 0)) {
+                    $measured = $clock.RefreshInPcTime()
+                    if ($measured -gt 0) { $target = $measured + $Margin; $why = ('headset measured at {0:N4} Hz' -f $measured) }
+                    else { $target = $clock.Nominal + 0.006; $why = ('headset reports {0:N0} Hz (still measuring)' -f $clock.Nominal) }
+                } elseif ($config) {
+                    $hostRate = Get-StreamFps $config
+                    if ($hostRate -gt 0) { $target = $hostRate + 0.006; $why = ('stream rate {0:N0} fps from the host (no headset reports)' -f $hostRate) }
+                }
+                if ($target -gt 0) {
+                    $limit = [int][Math]::Round($target * 1000)
+                    $current = Get-RtssLimit $rtss
+                    $currentFps = $current[0] / [double]$current[1]
+                    if ([Math]::Abs($limit / 1000.0 - $currentFps) -ge 0.002) {
+                        # change only when the new value has held for two decisions, except a new stream rate
+                        $rateChange = [Math]::Abs($limit / 1000.0 - $currentFps) -gt 0.5
+                        if ($rateChange -or ([Math]::Abs($pending - $limit) -lt 1.5)) {
+                            Set-RtssLimit $rtss $limit 1000
+                            Write-Log ('frame limit {0:N3} -> {1:N3} fps ({2})' -f $currentFps, ($limit / 1000.0), $why)
+                            $pending = 0.0
+                        } else { $pending = $limit }
+                    } else { $pending = 0.0 }
+                }
+            }
+            # 4. the frame report, every minute while the headset reports
+            if ($reporting -and $first -and $latest -and (($now - $lastFrames).TotalSeconds -ge 60)) {
+                $refreshes = $latest[2] - $first[2]
+                $arrived = $latest[0] - $first[0]
+                if ($refreshes -gt 0) {
+                    $minutes = ($now - $lastFrames).TotalMinutes
+                    $missing = [Math]::Max(0, $refreshes - $arrived)
+                    $loss = Get-StreamLoss
+                    $lossText = 'network: unknown'
+                    if (($null -ne $loss) -and ($null -ne $lossFirst)) {
+                        $lostPackets = $loss[2] - $lossFirst[2]; $badFrames = $loss[1] - $lossFirst[1]
+                        if (($lostPackets -lt 0) -or ($badFrames -lt 0)) { $lossText = 'network: counters restarted' }
+                        elseif (($lostPackets -eq 0) -and ($badFrames -eq 0)) { $lossText = 'network lost nothing, so missing frames came from the game or PC' }
+                        else { $lossText = ('network lost {0} packets ({1} damaged frames)' -f $lostPackets, $badFrames) }
+                    }
+                    $line = ('{0}  {1:N0} Hz  missing {2:N0}/min  held {3:N0}%  limit {4:N3}  {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $clock.Nominal, ($missing / $minutes), (100.0 * ($latest[1] - $first[1]) / [Math]::Max(1, $arrived)), ((Get-RtssLimit $rtss)[0] / 1000.0), $lossText)
+                    if ((Test-Path $FramesPath) -and ((Get-Item $FramesPath).Length -gt 500kb)) { Move-Item $FramesPath ($FramesPath + '.old') -Force }
+                    Add-Content -Path $FramesPath -Value $line -Encoding UTF8
+                }
+                $first = $latest; $lossFirst = Get-StreamLoss; $lastFrames = $now
             }
         } catch {
             Write-Log ('watcher error: ' + $_.Exception.Message)
             Start-Sleep -Seconds 30
         }
-        Start-Sleep -Seconds 3
     }
 }
 

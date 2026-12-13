@@ -1,0 +1,7 @@
+{
+ "evening": {"world": [0.008, 0.009, 0.016], "sun": 3.2, "sun_angle": 1.5, "lava": 0.6, "emission": {"*": 1.0}, "shade": 0.0, "glow": 0.0},
+ "night":   {"world": [0.0015, 0.002, 0.005], "lava": 0.6, "streetlamp": 90.0, "emission": {"*": 1.0, "outside": 1.0}, "outside_tint": [0.07, 0.08, 0.16], "shade": 0.0, "glow": 0.0},
+ "rain":    {"world": [0.012, 0.014, 0.018], "lava": 0.6, "sky_fill": 2.2, "sky_color": [0.62, 0.68, 0.78], "emission": {"*": 1.0}, "outside_tint": [0.55, 0.6, 0.68], "shade": 0.0, "glow": 0.0},
+ "lamp":    {"world": [0, 0, 0], "pendant": 70.0, "uplight": 30.0, "emission": {"*": 0.0}, "shade": 1.0, "glow": 0.0},
+ "glow":    {"world": [0, 0, 0], "emission": {"*": 0.0}, "shade": 0.0, "glow": 2.0}
+}

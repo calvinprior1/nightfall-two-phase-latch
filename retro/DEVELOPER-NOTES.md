@@ -19,6 +19,7 @@ Support the author of this add-on: https://ko-fi.com/calvinprior
 | 90s Room | Background 4: baked 1998 bedroom with TV + games console | `src/retro/`, `assets/retro/` |
 | Legibility rule | Picture placed at 60° (Sharp Distance) | `retro_scene.gd` |
 | Menus | Settings > TV Set (TV Set, Sharp Distance); Display > Background > 90s Room | `menu_schema.gd`, locales |
+| Update 2 | Measured-refresh RTSS cap + frame report (PC); Silver/Wood sets, CRT Corner, room times/lamp/stream-colour glow, sounds, warm-up, pad pick-up, readable-distance hint, `miss:N/min` (headset) | see §8 |
 | Install | Overlay applied to the official APK, signed with uber-apk-signer, `adb install -r` | `files/Install-Nightfall-Retro.py` |
 
 ---
@@ -211,6 +212,69 @@ source is the next step for a public release.
 - Ideas: measured-refresh cap (above), frame-time logging while the room shows, dynamic picture
   glow from the stream's average colour, from-source CI build.
 
-## 8. Licence
+## 8. Update 2 — quick wins, smoothness, room extras
+
+### 8.1 PC: measured-refresh frame cap and frame report (`pc-setup/NightfallSmooth.ps1`)
+- The watcher now runs as a **scheduled task at sign-in with highest privileges** (`schtasks /SC ONLOGON
+  /RL HIGHEST`, task `NightfallSmooth`), because RTSS's `Profiles\Global` sits under Program Files.
+  The old HKCU Run entry is removed on install/uninstall.
+- Headset address: last `video tap [::ffff:IP]` / `Discovery probe from [::ffff:IP]` in
+  `%LOCALAPPDATA%\Nightfall Meteor\meteor.log`. Every second it sends `NFSUB1` to UDP 47951 and reads
+  `NFPH1 seq now_ns period_ns mean deferred arrivals held ticks since …` (latch build ≥ 3; only sent
+  while display pacing is on).
+- **Fit** (`class HeadsetClock`): two separate fits, so neither network jitter nor missed app frames
+  bias the result.
+  1. Clock ratio: `pc − hs` against `hs`, lower edge per 10 s bin (network delay only ever adds), least
+     squares through the bin minima → `pc_per_hs = 1 + slope`.
+  2. Refresh in headset time: `Δticks/Δhs` over 30 s stretches, mean of the top 30 % (a missed frame only
+     ever removes ticks).
+  `refresh_pc = rate_hs / pc_per_hs`; rejected if more than 0.05 Hz from nominal. Needs ≥ 2 min of data;
+  window 10 min; reset when `period_ns` changes (72/90/120) or `ticks` goes backwards.
+- **Cap**: `measured + 0.005` (milli-fps, `LimitDenominator 1000`), decided every 30 s, written only when
+  it differs by ≥ 0.002 fps and the same value came out twice in a row (a stream-rate change applies at
+  once). Before a measurement exists: `nominal + 0.006`; without reports at all: host
+  `effective_limit_millihz` + 0.006 (the old behaviour). Written through the existing `Set-RtssLimit`
+  (INI + `UpdateProfiles` in RTSSHooks64).
+- **Frame report** `%LOCALAPPDATA%\NightfallSmooth\frames.txt`, per minute: nominal Hz, missing/min
+  (`Δticks − Δarrivals`), held %, current limit, and Meteor's own loss totals (`totals F / I / D` from
+  `video tap` lines): no loss ⇒ the missing frames came from the game/PC.
+
+### 8.2 Headset (`src/retro/`, plus small hooks)
+- **Sets**: `SETS` table in `retro_scene.gd` — Black (`tv.nfm`), Silver (`tv_silver.nfm`), Wood
+  (`tv_wood.nfm`), Portable (`tv_portable.nfm`). Each has its picture centre and tube opening; 4:3 tubes
+  letterbox the 16:9 picture (`k = max(w/tube.x, h/tube.y)`). All original designs (three.js in
+  `pipeline/tv_variants.js`), studio-baked like the Black set. Settings > TV Set cycles
+  Off → Black → Silver → Wood (`tv_style`, `tv_set_enabled` kept for compatibility).
+- **CRT Corner**: the portable around the first other visible flat screen (`main.screens`).
+- **Room lighting** = `time + lamp·k + glow·rgb`, three half-float lightmaps on the same UV2
+  (`room_lm_{evening,night,rain,lamp,glow}.nfl`, head field `lightmaps`). `retro_lit.gdshader` gains
+  `layered`, `lamp_tex`, `glow_tex`, `lamp_k`, `glow_rgb`, `emission_gain` (lamp shade), `light_tint`.
+  Per-time panorama `env_<time>.png`, outside tint, Silver-set tint: `assets/retro/room.json`.
+  Rain streaks are procedural in `retro_glass.gdshader` (`rain` uniform).
+- **Stream-colour glow**: while the room shows, `request_ambient_sample()` every 0.1 s;
+  `CompositionLayerManager.update_native_ambient_sample` now also keeps `native_ambient_average`
+  (every 2nd pixel of the 32×32 sample — no GPU readback added). Linearised, smoothed (~0.2 s).
+- **Silver in the room**: the baked-in Black set is split into its own mesh (`RetroModel.split_part`)
+  and hidden; Silver sits at the same base position, and the room is re-anchored so Silver's picture
+  lands on the screen. Wood is not put in the room (it has legs).
+- **Pad**: split out of the room mesh; point within 12 cm (+5 %/m) and press grip to pick it up, release
+  to settle back. Button glows mirror `Input.is_joy_button_pressed` on the first joypad.
+- **Warm-up**: on the first native frame of a stream with a set or the room showing, the picture's
+  brightness ramps from −1 to 0 over 1.4 s (`picture_brightness_offset()`, added in
+  `native_xr_renderer.gd` to the existing brightness uniform) and the degauss sound plays.
+  **Check on device** whether the native renderer clamps brightness; if it clamps at ±0.2 the effect is
+  just subtler.
+- **Sounds**: synthesised (`pipeline/make_sounds.py`, no samples): room tone, rain, 15,625 Hz line
+  whine (+ faint buzz), degauss. `AudioStreamWAV` built from the raw WAV at run time.
+- **Hint**: `Label3D` under the set when the picture spans < 50°.
+- **Stutter check**: `stream_manager.gd` status line `miss:N/min` = expected (stream fps × time) −
+  (Δ presented frame number − Δ frames dropped) over a rolling minute.
+- Export filter: `assets/retro/*.{nfm,nfl,png,wav,json}` added to `include_filter` so a from-source export
+  carries the raw files the loader reads.
+
+### 8.3 Not done (bigger projects, deliberately left out)
+From-source CI build, multiplayer couch, room scanned to the real space.
+
+## 9. Licence
 Nightfall, Nightfall Meteor, Vibepollo: GPL v3 by their authors. This fork's changes are GPL v3.
 Models, textures and baked lighting were made for this project (no third-party art).

@@ -1,0 +1,51 @@
+{
+ "times": {
+  "evening": {
+   "env": "env_evening.png",
+   "outside": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "outside_grey": 0.0,
+   "set_tint": [
+    0.0212,
+    0.0058,
+    0.0086
+   ]
+  },
+  "night": {
+   "env": "env_night.png",
+   "outside": [
+    0.07,
+    0.08,
+    0.16
+   ],
+   "outside_grey": 0.3,
+   "set_tint": [
+    0.0232,
+    0.0066,
+    0.0072
+   ]
+  },
+  "rain": {
+   "env": "env_rain.png",
+   "outside": [
+    0.55,
+    0.6,
+    0.68
+   ],
+   "outside_grey": 0.85,
+   "set_tint": [
+    0.0806,
+    0.0687,
+    0.0736
+   ]
+  }
+ },
+ "lamp_set_tint": [
+  0.6025,
+  0.3567,
+  0.1643
+ ]
+}

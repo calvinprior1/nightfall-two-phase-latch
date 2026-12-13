@@ -27,10 +27,10 @@ OFFICIAL_SHA256 = "4e1c4b8b94f66bb7beda48e5da61737ca30d4e80e761a6961be634686b9ac
 LIB_FILE = os.path.join(HERE, "libnightfall-stream.two-phase.so")
 LIB_SHA256 = "c254ad015800365c38a2d4c14e64796f8eda44745a3f2743341de5d560fe4a14"
 LIB_ENTRY = "lib/arm64-v8a/libnightfall-stream.android.template_release.arm64.so"
-OVERLAY_FILE = os.path.join(HERE, "Nightfall-Retro-Overlay.zip")
-OVERLAY_SHA256 = "feec6becaafd36ee2011d196ae2bb0ac56b67b3b5e69b37c01bd9e4ed7dca5ae"
+OVERLAY_FILE = os.path.join(HERE, "Nightfall-Retro-Overlay-2.zip")
+OVERLAY_SHA256 = "3ed468a1d6fb70d88882bd6755eb0fff31cf4fa495b531aabaaf7cab1b76fe25"
 RELEASES = "https://github.com/calvinprior1/nightfall-two-phase-latch/releases/download/"
-OVERLAY_URL = "https://github.com/calvinprior1/nightfall-two-phase-latch/raw/retro-tv-room/retro/dist/Nightfall-Retro-Overlay.zip"
+OVERLAY_URL = "https://github.com/calvinprior1/nightfall-two-phase-latch/raw/retro-tv-room/retro/dist/Nightfall-Retro-Overlay-2.zip"
 LIB_URL = RELEASES + "build-13/libnightfall-stream.android.arm64.so"
 OFFICIAL_URL = "https://github.com/tB0nE/nightfall/releases/download/v0.9.2/Nightfall-Android-v0.9.2-arm64-v8a.apk"
 OFFICIAL_FILE = os.path.join(HERE, "Nightfall-Android-v0.9.2-arm64-v8a.apk")
@@ -178,7 +178,7 @@ def build_copy():
     if not os.path.isfile(OVERLAY_FILE):
         fetch(OVERLAY_URL, OVERLAY_FILE, OVERLAY_SHA256, "the TV Set and 90s Room files")
     if sha256_file(OVERLAY_FILE) != OVERLAY_SHA256:
-        stop("Nightfall-Retro-Overlay.zip does not match the one Claude built (wrong or damaged file).")
+        stop("Nightfall-Retro-Overlay-2.zip is not the expected file (wrong or damaged download).")
     count = compose(source, LIB_FILE, OVERLAY_FILE, UNSIGNED)
     print("  Copy written (%d files from the overlay): %s" % (count, os.path.basename(UNSIGNED)))
 
@@ -278,8 +278,9 @@ def main():
     print("\nSTEP 3 - install on the headset")
     install(signed, "the TV Set and 90s Room copy")
     print("\nInstalled. In the headset:")
-    print("  - TV Set: open the menu, tap the gear (Settings), scroll to TV Set, set it On.")
+    print("  - TV Set: open the menu, tap the gear (Settings), scroll to TV Set: Black, Silver, Wood, Off.")
     print("  - 90s Room: Display tab > Background > 90s Room (passthrough turns off by itself).")
+    print("  - Settings > 90s Room: Time, Lamp, Sounds, CRT Corner.")
     print("  - Sharp Distance (Settings > TV Set) puts the screen where small text is readable.")
     print("  If anything goes wrong, run 'Restore Nightfall.cmd'.")
     input("\nPress Enter to close.")

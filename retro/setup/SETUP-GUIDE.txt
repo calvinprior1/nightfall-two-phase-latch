@@ -9,10 +9,16 @@ WHAT YOU GET
 ------------
 - Smooth streaming setup for the PC (step 1).
 - Nightfall on the headset with two new options (step 2):
-    TV Set     A late-90s widescreen tube TV around your main screen. It moves
-               and resizes with the screen, in passthrough or in VR.
+    TV Set     A tube TV around your main screen: Black (late 90s), Silver
+               (early 2000s) or Wood (80s floor console). It moves and resizes
+               with the screen, in passthrough or in VR.
     90s Room   A 1998 bedroom: the TV on a cabinet, a games console beside it,
-               dusk through the window, a lava lamp, a clock on the real time.
+               a lava lamp, a clock on the real time. Evening, night or a rainy
+               day; a ceiling lamp you can switch; the picture's colours glow on
+               the walls; quiet room sounds; a pad you can pick up.
+    CRT Corner A 14-inch portable TV around your second screen.
+- A stutter check: "miss:N/min" in the headset's status line, and a frame
+  report on the PC.
 - It keeps the low-latency video path (two-phase / direct video, build 13).
 
 
@@ -38,16 +44,26 @@ Click Yes when Windows asks. It:
   2. Runs Meteor's video encoder at high instead of realtime GPU priority.
   3. Sets RivaTuner's frame limit just above the stream rate: 72.006 fps for a
      72 fps stream. Switches Meteor's own limiter off so the two don't fight.
-  4. Adds a small hidden helper that starts when you sign in. Each time a stream
-     starts, it puts the virtual monitor back at its highest refresh rate
-     (Windows otherwise brings it back at 60 Hz after a restart).
+  4. Adds a small hidden helper that starts when you sign in (a scheduled task
+     with administrator rights, so it may change RivaTuner's limit). It:
+       - puts the virtual monitor back at its highest refresh rate each time a
+         stream starts (Windows otherwise brings it back at 60 Hz);
+       - MEASURES THE HEADSET: it listens to the headset's timing reports and
+         works out its real refresh rate against the PC's own clock (the two
+         clocks never tick at exactly the same speed). After about two minutes
+         it sets RivaTuner to that measured rate + 0.005 fps, live, while you
+         play - for example 72.0038 instead of a fixed 72.006. It follows you
+         when you switch the stream to 72, 90 or 120.
+       - writes a frame report every minute (see "Stutter check" below).
 Then quit Nightfall Meteor and open it again.
 
   PC setup - check.cmd   shows what is set and what the monitors are doing.
   PC setup - undo.cmd    puts every setting back as it was.
 
-If you change the stream rate in the headset (72, 90, 120), run step 1 again
-so the frame limit follows it.
+You no longer need to run step 1 again when you change the stream rate: the
+helper follows it. (The headset's timing reports need Balanced Pacing / Display
+pacing on in Nightfall. Without them the helper uses the stream rate + 0.006,
+as before.)
 
 
 STEP 2 - INSTALL ON THE HEADSET             (2 - Install on the headset.cmd)
@@ -65,11 +81,24 @@ Connect the Quest by USB, wake it, run the file, type YES when asked.
 
 STEP 3 - IN THE HEADSET
 -----------------------
-  TV Set           Menu > gear (Settings) > TV Set > On.
+  TV Set           Menu > gear (Settings) > TV Set. Each press: Black,
+                   Silver, Wood, Off.
   90s Room         Menu > Display > Background > 90s Room.
                    Passthrough turns off by itself.
+  Room options     Settings > 90s Room:
+                     Time        Evening, Night, Rain
+                     Lamp        the ceiling lamp on or off
+                     Sounds      room tone, rain, the tube's faint whine and the
+                                 "thunk" when the picture warms up
+                     CRT Corner  a small portable TV around your second screen
+                   In the room, Black or Silver stands on the cabinet (Wood
+                   stands on legs, so the room keeps Black).
+  The pad          Point at the pad on the floor and hold grip to pick it up;
+                   let go and it drops back. Its buttons light up with your
+                   real gamepad's.
   Sharp Distance   Settings > TV Set > Sharp Distance. Moves the screen to
-                   where small text is readable (see below).
+                   where small text is readable (see below). If the screen is
+                   too far for sharp text, a hint under the TV says so.
 
   The main screen becomes flat and TV-sized when you turn either on. Turning
   them off puts your screen back where and how big it was.
@@ -129,6 +158,18 @@ There are three different "rates". Only one of them is 72.006.
     on the virtual monitor caused 110-120 ms freezes in testing.
   - Keep "Display pacing" / Balanced Pacing as you like it; the latch handles
     timing either way.
+
+
+STUTTER CHECK
+-------------
+  In the headset: the status line shows "miss:N/min" - frames you should have
+  seen in the last minute but didn't (it appears after a minute of play).
+  On the PC: %LOCALAPPDATA%\NightfallSmooth\frames.txt, one line a minute:
+    2026-12-13 21:04  72 Hz  missing 1/min  held 0%  limit 72.004
+                      network lost nothing, so missing frames came from the game or PC
+  "network lost nothing" means the hitch was the game or the PC (see the list
+  above); "network lost N packets" points at Wi-Fi instead.
+  PC setup - check.cmd shows the last lines too.
 
 
 SUPPORT THIS WORK

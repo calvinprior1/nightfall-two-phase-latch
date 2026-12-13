@@ -1,6 +1,8 @@
 """Export a baked .blend to Nightfall's compact runtime format (.nfm: JSON head + zlib body) and PNG textures.
 
 usage: python -I export_scene.py -- <baked.blend> <raw_lightmap.npy|-> <outdir> <prefix> [--scale 4.0]
+       [--layers name=lm.npy,name=lm.npy,...]   extra lightmaps on the same UV2 (added at run time)
+Faces with an integer attribute nf_part go to their own surfaces: 1 "tv_set", 2 "pad".
 Coordinates are written Y-up (Godot), triangles clockwise (Godot's front faces), UVs with v down.
 """
 import sys
@@ -23,10 +25,9 @@ if '--scale' in args:
 os.makedirs(outdir, exist_ok=True)
 bpy.ops.wm.open_mainfile(filepath=blend)
 
-# --- lightmap: denoise, then store sqrt(L / scale) in 8 bits (decoded as c*c*scale) -----
-lm_file = None
-if raw != '-':
-    arr = np.load(raw)
+# --- lightmaps: denoised, stored as half-float RGB (.nfl) ---------------------------------
+def write_nfl(raw_path, name):
+    arr = np.load(raw_path)
     mask = (arr.sum(axis=2) > 0).astype(np.float32)
     den = C.denoise(arr)
     # keep the bake's own margins: where the bake wrote nothing, stay black
@@ -42,11 +43,35 @@ if raw != '-':
     half = (half.view(np.uint16) & np.uint16(0xFFF8)).view(np.float16)
     raw_bytes = half.tobytes()
     packed_lm = zlib.compress(raw_bytes, 9)
-    lm_file = prefix + "_lightmap.nfl"
-    with open(os.path.join(outdir, lm_file), 'wb') as fh:
+    with open(os.path.join(outdir, name), 'wb') as fh:
         fh.write(b'NFL1' + struct.pack('<IIII', wid, hgt, len(packed_lm), len(raw_bytes)) + packed_lm)
-    print("lightmap file", lm_file, len(raw_bytes), "->", len(packed_lm))
+    print("lightmap file", name, len(raw_bytes), "->", len(packed_lm))
+
+
+lm_file = None
+layers = {}
+if raw != '-':
+    lm_file = prefix + "_lightmap.nfl"
+    write_nfl(raw, lm_file)
     LM_SCALE = 1.0
+if '--layers' in args:
+    for item in args[args.index('--layers') + 1].split(','):
+        lname, lpath = item.split('=', 1)
+        layers[lname] = f"{prefix}_lm_{lname}.nfl"
+        write_nfl(lpath, layers[lname])
+    if lm_file is None:
+        lm_file = next(iter(layers.values()))
+    LM_SCALE = 1.0
+PART_NAMES = {1: "tv_set", 2: "pad"}
+
+
+def face_parts(me):
+    attr = me.attributes.get('nf_part')
+    if attr is None or attr.domain != 'FACE':
+        return None
+    vals = [0] * len(me.polygons)
+    attr.data.foreach_get('value', vals)
+    return vals
 
 textures = {}
 
@@ -96,9 +121,11 @@ def export_object(obj, kind, info_override=None, skip=()):
     uv1 = me.uv_layers.get('lightmap')
     corner_normals = me.corner_normals
     by_mat = {}
+    fparts = face_parts(me)
     for tri in me.loop_triangles:
-        by_mat.setdefault(tri.material_index, []).append(tri)
-    for mi, tris in by_mat.items():
+        part = fparts[tri.polygon_index] if fparts else 0
+        by_mat.setdefault((part, tri.material_index), []).append(tri)
+    for (part, mi), tris in by_mat.items():
         if mi in skip:
             continue
         mat = me.materials[mi] if mi < len(me.materials) else None
@@ -134,7 +161,7 @@ def export_object(obj, kind, info_override=None, skip=()):
         lo = P.min(axis=0).tolist()
         hi = P.max(axis=0).tolist()
         surf = {
-            "name": f"{obj.name}:{info['name']}", "kind": kind, "vertices": len(pos), "indices": len(idx),
+            "name": f"{PART_NAMES.get(part, obj.name)}:{info['name']}", "kind": kind, "vertices": len(pos), "indices": len(idx),
             "pos": put(P), "nor": put(N), "uv0": put(U0), "uv1": put(U1) if uv1 else -1, "idx": put(I),
             "aabb": [lo, hi],
             "mat": {
@@ -156,7 +183,15 @@ def srgb(c):
 
 
 def export_plain_merged(obj):
-    """All untextured parts in one surface: colour per vertex, roughness/metal in UV0."""
+    """All untextured parts in one surface per nf_part: colour per vertex, roughness/metal in UV0."""
+    fparts = face_parts(obj.data)
+    plain = set()
+    for part in sorted(set(fparts) if fparts else {0}):
+        plain |= _export_plain_part(obj, part, fparts)
+    return plain
+
+
+def _export_plain_part(obj, want_part, fparts):
     me = obj.data
     me.calc_loop_triangles()
     mw = obj.matrix_world
@@ -167,6 +202,8 @@ def export_plain_merged(obj):
     verts = {}
     pos, nor, t0, t1, col, idx = [], [], [], [], [], []
     for tri in me.loop_triangles:
+        if fparts and fparts[tri.polygon_index] != want_part:
+            continue
         mi = tri.material_index
         if mi not in infos:
             mat = me.materials[mi] if mi < len(me.materials) else None
@@ -198,10 +235,10 @@ def export_plain_merged(obj):
             corner.append(v)
         idx.extend((corner[0], corner[2], corner[1]))
     if not pos:
-        return set()
+        return {mi for mi, inf in infos.items() if is_plain(inf)}
     P = np.asarray(pos, dtype=np.float32)
     surfaces.append({
-        "name": f"{obj.name}:plain", "kind": "lit_vc", "vertices": len(pos), "indices": len(idx),
+        "name": f"{PART_NAMES.get(want_part, obj.name)}:plain", "kind": "lit_vc", "vertices": len(pos), "indices": len(idx),
         "pos": put(P), "nor": put(np.asarray(nor, dtype=np.float32)), "uv0": put(np.asarray(t0, dtype=np.float32)),
         "uv1": put(np.asarray(t1, dtype=np.float32)), "col": put(np.asarray(col, dtype=np.float32)),
         "idx": put(np.asarray(idx, dtype=np.uint32)), "aabb": [P.min(axis=0).tolist(), P.max(axis=0).tolist()],
@@ -234,7 +271,7 @@ for o in bpy.data.objects:
         export_object(o, "glass" if base in C.GLASS else "unlit", info)
 
 # Names of special parts survive in surface names; the headset finds them there.
-head = {"version": 1, "lightmap": lm_file, "lightmap_scale": LM_SCALE, "surfaces": surfaces, "body_size": len(body)}
+head = {"version": 2 if layers else 1, "lightmap": lm_file, "lightmaps": layers, "lightmap_scale": LM_SCALE, "surfaces": surfaces, "body_size": len(body)}
 raw_body = bytes(body)
 packed = zlib.compress(raw_body, 9)
 head["body_packed"] = len(packed)
