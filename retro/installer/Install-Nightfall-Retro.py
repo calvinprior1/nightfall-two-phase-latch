@@ -32,6 +32,11 @@ OVERLAY_SHA256 = "feec6becaafd36ee2011d196ae2bb0ac56b67b3b5e69b37c01bd9e4ed7dca5
 RELEASES = "https://github.com/calvinprior1/nightfall-two-phase-latch/releases/download/"
 OVERLAY_URL = "https://github.com/calvinprior1/nightfall-two-phase-latch/raw/retro-tv-room/retro/dist/Nightfall-Retro-Overlay.zip"
 LIB_URL = RELEASES + "build-13/libnightfall-stream.android.arm64.so"
+OFFICIAL_URL = "https://github.com/tB0nE/nightfall/releases/download/v0.9.2/Nightfall-Android-v0.9.2-arm64-v8a.apk"
+OFFICIAL_FILE = os.path.join(HERE, "Nightfall-Android-v0.9.2-arm64-v8a.apk")
+SIGNER_URL = "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
+SIGNER_FILE = os.path.join(HERE, "uber-apk-signer-1.3.0.jar")
+SIGNER_SHA256 = "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835"
 OPTION = b"--nf-dev-bridge"
 UNSIGNED = os.path.join(HERE, "Nightfall-retro-unsigned.apk")
 OUT_DIR = os.path.join(HERE, "Nightfall-retro-signed")
@@ -160,10 +165,9 @@ def compose(source, lib_file, overlay_file, out_file, check_hashes=True):
 
 
 def build_copy():
-    found = sorted(glob.glob(os.path.join(HERE, "Nightfall-Android-*.apk")))
-    if not found:
-        stop("The official Nightfall-Android-v0.9.2...apk is not in this folder.")
-    source = found[-1]
+    if not os.path.isfile(OFFICIAL_FILE):
+        fetch(OFFICIAL_URL, OFFICIAL_FILE, OFFICIAL_SHA256, "the official Nightfall v0.9.2 app (113 MB)")
+    source = OFFICIAL_FILE
     print("  Official app file:", os.path.basename(source))
     if sha256_file(source) != OFFICIAL_SHA256:
         stop("That file is not the official v0.9.2 app. Stopping so nothing mismatched gets installed.")
@@ -182,9 +186,13 @@ def build_copy():
 def sign():
     java = find([r"C:\Program Files\Java\jdk-21\bin\java.exe"] + glob.glob(r"C:\Program Files\Java\*\bin\java.exe")
                 + glob.glob(r"C:\Program Files\Eclipse Adoptium\*\bin\java.exe")) or "java"
-    signer = find(sorted(glob.glob(os.path.join(HERE, "uber-apk-signer*.jar")), reverse=True))
-    if not signer:
-        stop("The signing tool (uber-apk-signer-...jar) is no longer in this folder. Tell Claude.")
+    if not os.path.isfile(SIGNER_FILE):
+        fetch(SIGNER_URL, SIGNER_FILE, SIGNER_SHA256, "the signing tool (uber-apk-signer 1.3.0)")
+    signer = SIGNER_FILE
+    try:
+        subprocess.run([java, "-version"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        stop("Java is needed to sign the app. Install a Java runtime (for example Eclipse Temurin 21) and run this again.")
     os.makedirs(OUT_DIR, exist_ok=True)
     for old in glob.glob(os.path.join(OUT_DIR, "*.apk")):
         try:
@@ -214,6 +222,10 @@ def install(apk, what):
             time.sleep(3)
         return False
 
+    try:
+        subprocess.run([adb, "version"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        stop("adb (Android platform-tools) was not found. Install SideQuest or platform-tools to C:\\platform-tools and run this again.")
     if not headset_ready():
         stop("No headset found. Connect the Quest by USB cable, wake it, then run this again.")
     print()
@@ -242,11 +254,19 @@ def install(apk, what):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1].lower() == "restore":
-        print("PUT BACK THE PREVIOUS NIGHTFALL COPY (two-phase, no TV Set or room)\n")
+        print("PUT BACK NIGHTFALL WITHOUT THE TV SET AND ROOM\n")
         previous = find(sorted(glob.glob(os.path.join(PREVIOUS, "*Signed*.apk"))))
-        if not previous:
-            stop("The previous signed copy is not in Nightfall-twophase-signed. Run Install-Nightfall-TwoPhase.cmd instead.")
-        install(previous, "the previous copy")
+        if previous:
+            install(previous, "the previous copy")
+        else:
+            # No earlier copy here: put back the plain official v0.9.2, signed the same way so it updates in place.
+            global UNSIGNED
+            if not os.path.isfile(OFFICIAL_FILE):
+                fetch(OFFICIAL_URL, OFFICIAL_FILE, OFFICIAL_SHA256, "the official Nightfall v0.9.2 app (113 MB)")
+            if sha256_file(OFFICIAL_FILE) != OFFICIAL_SHA256:
+                stop("The official app file is not the expected v0.9.2.")
+            UNSIGNED = OFFICIAL_FILE
+            install(sign(), "the plain official v0.9.2")
         print("\nDone. Nightfall is back to the copy without the TV Set and room.")
         input("\nPress Enter to close.")
         return
@@ -261,7 +281,7 @@ def main():
     print("  - TV Set: open the menu, tap the gear (Settings), scroll to TV Set, set it On.")
     print("  - 90s Room: Display tab > Background > 90s Room (passthrough turns off by itself).")
     print("  - Sharp Distance (Settings > TV Set) puts the screen where small text is readable.")
-    print("  If anything goes wrong, run 'Restore previous Nightfall.cmd'.")
+    print("  If anything goes wrong, run 'Restore Nightfall.cmd'.")
     input("\nPress Enter to close.")
 
 

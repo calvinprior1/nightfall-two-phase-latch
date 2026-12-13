@@ -1,0 +1,216 @@
+# Nightfall: TV Set, 90s Room and smooth-streaming setup — developer notes
+
+Unofficial work on top of **Nightfall v0.9.2** (tB0nE/nightfall, commit `914c724`, GPL v3) and
+**Nightfall Meteor** (Vibepollo/Vibeshine host). Written for the Nightfall developer and anyone
+maintaining this fork. Source: `calvinprior1/nightfall-two-phase-latch`, branch `retro-tv-room`
+(`retro/`), plus the earlier branches for the video library.
+
+Support the author of this add-on: [Ko-fi link to be added]
+
+---
+
+## 1. Summary
+
+| Area | What changed | Where |
+|---|---|---|
+| Headset video timing | Two-phase latch and optional direct video path in `libnightfall-stream` (build 13) | branch `two-phase-latch`, release `build-13` |
+| PC host pacing | Virtual monitor 1000 Hz (`frame_limiter_auto_virtual_framegen = vrr`), RTSS cap = stream rate + 0.006, host limiter off, encoder high priority, watcher that restores the virtual monitor's refresh | `pc-setup/NightfallSmooth.ps1` |
+| TV Set | Baked late-90s 16:9 tube TV around the main screen, follows/scales with it | `src/retro/` |
+| 90s Room | Background 4: baked 1998 bedroom with TV + games console | `src/retro/`, `assets/retro/` |
+| Legibility rule | Picture placed at 60° (Sharp Distance) | `retro_scene.gd` |
+| Menus | Settings > TV Set (TV Set, Sharp Distance); Display > Background > 90s Room | `menu_schema.gd`, locales |
+| Install | Overlay applied to the official APK, signed with uber-apk-signer, `adb install -r` | `files/Install-Nightfall-Retro.py` |
+
+---
+
+## 2. The timing model (why the judder went away)
+
+Three independent rates; only the game cap is fractional.
+
+1. **Headset display: 72 Hz.** Set by Nightfall together with the stream rate. Quest has no VRR
+   and only whole-number refresh rates, so the source must fit the display.
+2. **Game cap: stream rate + 0.006 fps** (72.006) in RTSS, `Limit=72006, LimitDenominator=1000`,
+   `PassiveWait=1`. A slight surplus means a new frame is always available at each headset vsync;
+   the surplus (≈1 frame per 167 s) is dropped by the latch. A deficit would instead repeat a frame
+   periodically, which is the visible judder. Tested alternatives: 72.000 (repeats), 72.050
+   (more host re-timing, worse).
+3. **Virtual display: 1000 Hz.** At 72 Hz the virtual display's vblank beat against the game's
+   frames and the host metronome re-anchored repeatedly. From `src/platform/windows/display_base.cpp`:
+   the host metronome runs at the client fps and takes zero-timeout snapshots; on a miss it
+   re-anchors on the next frame, and `wgc_pacing_smoothing` only snaps back within
+   `min(2 ms, interval/4)`. At 288 Hz frames arrive on a 3.47 ms grid so snaps rarely qualify
+   (~6 re-timings/min); at 1000 Hz capture is effectively immediate.
+   `frame_limiter_auto_virtual_framegen = vrr` holds the virtual display at 1000 Hz
+   (`createVirtualDisplay fps=1000000`). Windows can still bring it up at 60 Hz after a reboot;
+   the watcher sets it to its highest mode (`ChangeDisplaySettingsEx`) whenever the host runs.
+
+Host config written by the PC setup (`sunshine.conf`, backup `*.before-nightfall-smooth`):
+```
+frame_limiter_provider = none
+nvenc_realtime_hags = disabled      # high instead of realtime GPU priority with HAGS on
+frame_limiter_auto_virtual_framegen = vrr
+dd_refresh_rate_option = disabled   # prefer_highest broke the display helper (APPLY result=false, 90 Hz)
+```
+
+**Headset side.** Build 13 of `libnightfall-stream` latches the newest decoded frame for each
+display period (two-phase latch, measured +3.3 ms vs the stock path's ~11 ms Balanced Pacing
+figure), with an optional direct video layer (off by default; ~4 ms estimated, not measured).
+A UDP reporter (NFPH1, build 3+) sends landing position and wait per frame for the PC-side judge.
+
+**Measured** (best run, 8 min, 1000 Hz, windows closed): 707–721 frames/10 s; headset 20 missing
+frames/min (was 60), judder-likely 8 % (was 15 %), mean wait 9.4 ms.
+
+**Not fixed by timing:** game-side stalls (CoD: 2–3/min, 30–50 ms) present on the laptop panel
+without streaming. Evidence points at content streaming (disk reads in 63 % of stalls vs 34 %
+otherwise, ~17 MB VRAM movement) and draw/driver stalls. Ruled out: shader cache, timer, disk
+hardware, WMI polling, second limiter, encoder priority. Windows on the virtual monitor caused
+110–120 ms freezes.
+
+**Proposed next:** have the headset measure its real display period (from OpenXR predicted
+display times, averaged) and report it, so the PC sets the cap to measured rate + margin instead of
+nominal 72 + 0.006. Removes the residual drift between the PC and headset clocks.
+
+---
+
+## 3. TV Set and 90s Room — headset code
+
+### Files (all new unless noted)
+- `src/retro/retro_scene.gd` — Node added by `main.gd` `_ready()`. Owns modes, placement, eye
+  buffers, tone mapper override, clock hands, VCR blink.
+- `src/retro/retro_model.gd` — runtime loader for `.nfm` models, `.nfl` lightmaps, PNG textures.
+  No editor import involved (works when files are dropped into an exported package).
+- `src/retro/retro_lit.gdshader`, `retro_unlit.gdshader`, `retro_glass.gdshader`,
+  `retro_common.gdshaderinc` — unshaded shaders.
+- `assets/retro/` — `tv.nfm`, `tv_lightmap.nfl`, `room.nfm`, `room_lightmap.nfl`,
+  `env_studio.png`, `env_room.png`, `tex_*.png`, `tv_tex_*.png` (~20 MB).
+- Modified: `main.gd` (background label, two button fields, `retro_scene`), `app_settings.gd`
+  (`tv_set_enabled`, reset), `settings_persistence.gd` (`screen/tv_set`), `settings_controller.gd`
+  (`toggle_tv_set`, `tv_sharp_distance`; choosing 90s Room turns passthrough off),
+  `menu_schema.gd` (Settings row "TV Set"), `state_manager.gd` (button label on load),
+  `locale/*.json` (5 strings × 20 languages), CJK font subsets rebuilt with
+  `tools/i18n/build_cjk_fonts.py`, `test/test_menu_schema.gd` (option count 25/26),
+  new `test/test_retro_scene.gd`, `docs/plans/active/retro-tv-room.md`.
+
+### Behaviour
+- **TV Set** shows when XR is active, `tv_set_enabled`, the primary screen is flat, and not in a
+  PCVR exclusive mode. Placement each frame:
+  `k = max(w / 0.675, h / 0.38)`; `tv = screen_frame * T(-ANCHOR*k) * S(k)` with
+  `ANCHOR = (0, 0.314, -0.008)` (picture centre in the set's frame). The tube opening always
+  contains the picture; other aspects show the tube's black around it.
+- **90s Room** shows when XR is active, passthrough off, `background_mode == 4`. The room hangs off
+  the primary screen: screen basis forced level (yaw only), size forced to fit 0.711 × 0.4 m
+  (Nightfall's minimum screen; the room was baked with a 34-inch set), room transform
+  `level, screen_pos - level * ROOM_PICTURE` with `ROOM_PICTURE = (-0.19715, 0.79075, -1.16176)`.
+- **Entering either** remembers the screen's transform/size/curvature, makes all screens flat,
+  sizes the primary to the set and places it at the sharp distance straight ahead, 4° below eye
+  level. Leaving restores it. **Sharp Distance**: `d = max(0.5, (w/2) / tan(30°))` = 0.87 w along
+  the current head→screen direction.
+- **Eye buffers.** Nightfall on Quest is projectionless (`set_submit_projection_layer(false)`,
+  everything is compositor layers). While TV or room shows, `RetroScene` enables the projection
+  layer and `msaa_3d = 4x`, and restores both after (not touched during PCVR handover/test).
+  The screen picture stays the existing compositor layer, so its sharpness is unchanged; screen
+  layers (sort 1–100) and menus draw over the eye buffers. Because of that the tube face sits only
+  8 mm behind the bezel front, so the picture doesn't visibly overlap the bezel at an angle.
+- **Transparency.** With passthrough the projection layer is alpha-blended as usual. With a
+  particle background (compositor equirect at sort −100) and TV Set in VR, `transparent_bg` is held
+  true so the background still shows around the TV (Godot sets the projection layer's alpha bit
+  when a layer has negative sort order). Restored to `passthrough_enabled` afterwards.
+- **Tone mapping.** The scene environment uses Filmic; the models apply AgX themselves, so the
+  environment is set to Linear while they show and restored after. Nothing else Nightfall draws
+  goes through it.
+- **Compatibility renderer quirk.** GLES3 samples `source_color` textures without sRGB decode and
+  treats ALBEDO as sRGB (`srgb_to_linear` in, `linear_to_srgb` out). Shaders take a
+  `compat_srgb` uniform (set from `RenderingServer.get_current_rendering_method()`): linearise
+  colour textures and write `linear_to_srgb(agx(c))`. On Forward+/Mobile they work in linear.
+- **Room details.** Clock hands are live (system time); the VCR's "12:00" blinks every 0.5 s.
+
+### Runtime formats
+- `.nfm`: `"NFM1"`, u32 head length, JSON head, zlib body. Surfaces list byte offsets for
+  positions/normals (float32×3), UV0/UV2 (float32×2), optional colour (float32×4, sRGB) and
+  indices (u32), plus a material: kind `lit` / `lit_vc` / `unlit` / `glass`, linear colour,
+  roughness, metal, clearcoat, emission, alpha, texture file and Blender mapping
+  (loc, scale, rot). Y-up, clockwise triangles, V down. `lit_vc` merges all untextured parts into
+  one surface (albedo per vertex; roughness/metal in UV0), 30 draw calls for the room.
+- `.nfl`: `"NFL1"`, width, height, packed size, raw size (u32), zlib half-float RGB rows top-first
+  (low 3 mantissa bits zeroed). An earlier RGBM PNG stepped visibly between texels.
+- Shader: `col = albedo * lightmap * (1-metal) * (1-F) + env(R_model, lod = rough*7.5) * F * occl
+  + emission`, Schlick Fresnel damped by roughness, reflections looked up in the model's frame
+  (panoramas move with the set/room), then AgX.
+
+### Sizes and cost
+TV 7.7k triangles, 6 surfaces; room 51.4k triangles, 30 surfaces; load 85 ms / 335 ms on a desktop
+CPU (expect 2–3× on Quest; loaded on first use). VRAM: room lightmap 2048² RGBH (24 MB),
+TV lightmap 1024² (6 MB), textures small.
+
+---
+
+## 4. Asset pipeline (`retro/pipeline`)
+
+1. `design-preview.html` — approved three.js design (original TV, console, pad, room; no real
+   products or characters). `design-preview-export.html` + `export_glb.py` (headless Chrome)
+   export `room.glb` (with the set at 34-inch on the cabinet), `tv.glb` (set alone) and
+   `meta.json` (anchors, light positions).
+2. `blend/bake_room.py`, `blend/bake_tv.py` — Blender 5.3 as `bpy`: dedupe materials, join, Smart
+   UV lightmap unwrap, Cycles DIFFUSE (direct+indirect, no colour) bake. Room: 2048², 128 spp;
+   lights from `room_lights.json` (sun through the window, pendant spot, up-light, lava lamp,
+   picture glow, emissive dusk backdrop). Normal maps are disconnected before baking (woodchip /
+   weave / radiator detail aliased into blotches). TV: 1024², 160 spp, soft studio panels + floor.
+   Also render equirect reflection panoramas (room from the seat; studio from the set).
+3. `blend/export_scene.py` — OIDN `RTLightmap` denoise, write `.nfl`, `.nfm`, PNGs.
+4. Godot check: renders through the real shaders with the Compatibility renderer under Xvfb
+   (llvmpipe) matched the Cycles reference within a few sRGB levels on walls.
+5. `build_overlay.py` — export the modified project with stock Godot 4.7 (`--export-pack`),
+   take changed `.gdc`, new `.gd.remap`, shaders, locales and CJK `.fontdata`, add the assets,
+   and rebuild `assets/assets.sparsepck` (Godot 4.7 Android sparse bundle index: format 4,
+   flags REL_FILEBASE|SPARSE_BUNDLE, relative paths padded to 4 bytes, size + MD5 per file).
+
+Verification that the overlay matches v0.9.2: exporting the **unmodified** 914c724 with stock
+Godot 4.7-stable (same engine commit 5b4e0cb) produced all 189 `.gdc` byte-identical to the
+official APK. Scenes (`main.scn`, `vr_screen.scn`), `uid_cache.bin`, class cache and
+`extension_list.cfg` are taken from the official APK, not from the stock editor.
+
+---
+
+## 5. Install path
+
+`Install-Nightfall-Retro.py` (Windows):
+1. Uses or downloads, each SHA-256-pinned: official v0.9.2 APK
+   (`4e1c4b8b…`), `libnightfall-stream` build 13 (`c254ad01…`), the overlay (branch file), and
+   uber-apk-signer 1.3.0 (`e1299fd6…`).
+2. Composes: every APK entry as-is except `lib/arm64-v8a/libnightfall-stream…so` (build 13),
+   `assets/_cl_` (+`--nf-dev-bridge`), overlay replacements; then new overlay entries
+   (PNG/NFL/NFM stored). Verifies zip, library hash and every overlay entry.
+3. Signs (uber-apk-signer debug keystore, cert SHA-256 `1e08a903…`, v3), zipaligns.
+4. `adb install -r` after the user types YES; if the installed copy has another signature, asks
+   before uninstalling (which clears app data and pairing).
+`restore` reinstalls the previous signed copy, or the plain v0.9.2 re-signed with the same key.
+
+The headset build is an overlay on the official APK, not a from-source build: the official
+build needs the patched Godot (six engine patches) and its export templates. A CI build from
+source is the next step for a public release.
+
+---
+
+## 6. Tests run
+
+- Godot 4.7 `--check-only` on every changed and new script: no errors.
+- Nightfall's GDScript suite (`test/run_gdscript_tests.sh`): all 87 scripts pass (one skipped:
+  needs the native addon), including localisation (every string in 20 languages, tooltip width
+  ≤ 1000 px, CJK glyph coverage) and the menu schema.
+- `test/test_retro_scene.gd` with a stand-in `main`: TV sizing, anchor alignment, scaling on
+  resize, Sharp Distance, room alignment, levelling a tilted screen, tone mapper and layout
+  restore. 17 checks, all pass.
+- Composed APK: 626 index entries consistent with their files; zipalign and v3 signature verified.
+- **Not yet run on a headset**: frame time with the projection layer on (TV in passthrough, room),
+  comfort at 0.62 m, brightness (`RetroScene.exposure`), passthrough edges around the set.
+
+## 7. Known limits / ideas
+- Room set is fixed at 34-inch (baked); TV Set in passthrough scales freely.
+- Baked light doesn't follow the picture's colour (fixed cool glow).
+- Panorama reflections are captured at one point (parallax off on large flat surfaces).
+- Ideas: measured-refresh cap (above), frame-time logging while the room shows, dynamic picture
+  glow from the stream's average colour, from-source CI build.
+
+## 8. Licence
+Nightfall, Nightfall Meteor, Vibepollo: GPL v3 by their authors. This fork's changes are GPL v3.
+Models, textures and baked lighting were made for this project (no third-party art).

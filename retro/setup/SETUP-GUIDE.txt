@@ -1,0 +1,148 @@
+NIGHTFALL WITH TV SET AND 90s ROOM - SETUP GUIDE
+================================================
+
+Unofficial add-on for Nightfall (Quest 3) and Nightfall Meteor (Windows).
+Nightfall and Nightfall Meteor are by their own developers, licensed GPL v3.
+
+
+WHAT YOU GET
+------------
+- Smooth streaming setup for the PC (step 1).
+- Nightfall on the headset with two new options (step 2):
+    TV Set     A late-90s widescreen tube TV around your main screen. It moves
+               and resizes with the screen, in passthrough or in VR.
+    90s Room   A 1998 bedroom: the TV on a cabinet, a games console beside it,
+               dusk through the window, a lava lamp, a clock on the real time.
+- It keeps the low-latency video path (two-phase / direct video, build 13).
+
+
+BEFORE YOU START
+----------------
+You need:
+  - Windows PC with Nightfall Meteor installed, connected from the headset once.
+  - RivaTuner Statistics Server (recommended; it holds the game's frame rate).
+  - Python 3 (python.org, tick "Add to PATH") and Java (for example Eclipse
+    Temurin 21) for signing.
+  - adb: install SideQuest, or put Android platform-tools in C:\platform-tools.
+  - Quest in developer mode, connected by USB cable for the install.
+
+Steps 2 and 3 download what they need (the official Nightfall v0.9.2 app, the
+video library, the TV and room files, the signing tool) from GitHub and check
+every file's fingerprint before using it.
+
+
+STEP 1 - SET UP THE PC                      (1 - Set up the PC.cmd)
+----------------------
+Click Yes when Windows asks. It:
+  1. Runs Meteor's virtual monitor in 1000 Hz mode (see "Why it's smooth").
+  2. Runs Meteor's video encoder at high instead of realtime GPU priority.
+  3. Sets RivaTuner's frame limit just above the stream rate: 72.006 fps for a
+     72 fps stream. Switches Meteor's own limiter off so the two don't fight.
+  4. Adds a small hidden helper that starts when you sign in. Each time a stream
+     starts, it puts the virtual monitor back at its highest refresh rate
+     (Windows otherwise brings it back at 60 Hz after a restart).
+Then quit Nightfall Meteor and open it again.
+
+  PC setup - check.cmd   shows what is set and what the monitors are doing.
+  PC setup - undo.cmd    puts every setting back as it was.
+
+If you change the stream rate in the headset (72, 90, 120), run step 1 again
+so the frame limit follows it.
+
+
+STEP 2 - INSTALL ON THE HEADSET             (2 - Install on the headset.cmd)
+-------------------------------
+Connect the Quest by USB, wake it, run the file, type YES when asked.
+
+  - If you already run a copy signed by this tool, it updates in place:
+    settings and the Meteor pairing are kept.
+  - If you run the store / official copy, Android will refuse to update it
+    in place. The tool then asks before uninstalling it, because uninstalling
+    clears Nightfall's settings and you will pair with Meteor again.
+
+  Restore Nightfall.cmd   puts back Nightfall without the TV Set and room.
+
+
+STEP 3 - IN THE HEADSET
+-----------------------
+  TV Set           Menu > gear (Settings) > TV Set > On.
+  90s Room         Menu > Display > Background > 90s Room.
+                   Passthrough turns off by itself.
+  Sharp Distance   Settings > TV Set > Sharp Distance. Moves the screen to
+                   where small text is readable (see below).
+
+  The main screen becomes flat and TV-sized when you turn either on. Turning
+  them off puts your screen back where and how big it was.
+
+
+WHY SMALL TEXT STAYS READABLE
+-----------------------------
+Quest 3 shows about 25 pixels per degree of your view. A 1920-pixel-wide game
+picture needs about 77 degrees to show every pixel - too wide to take in
+without turning your head. Both modes place the screen so the picture fills
+60 degrees: about 1,500 of the 1,920 pixels reach your eye, and text drawn
+12 pixels high on the PC shows about 9.4 headset pixels high. That is readable.
+
+  For the room's 34-inch set that is 0.62 m from your eyes. Meta's minimum for
+  things you look at for a long time is 0.5 m; they find about 1 m most
+  comfortable. If your eyes tire, make the screen bigger in passthrough and
+  press Sharp Distance: same sharpness, further away.
+
+  The CRT scanline filter (Picture > CRT Filter) is separate and off by
+  default: at headset resolution scanlines soften small text.
+
+
+WHY IT'S SMOOTH - REFRESH RATES EXPLAINED  (important)
+------------------------------------------
+There are three different "rates". Only one of them is 72.006.
+
+  1. THE HEADSET DISPLAY: 72 Hz exactly, set by Nightfall together with the
+     stream rate. Quest only accepts whole numbers and cannot follow a varying
+     frame rate (it has no variable refresh), so the PC must fit the headset.
+     You never set the headset to 72.006 - it can't be.
+
+  2. THE GAME'S FRAME LIMIT: 72.006 fps, set in RivaTuner by step 1.
+     The game makes frames a hair faster than the headset shows them, so a new
+     frame is always waiting when the headset refreshes. If the game ran even a
+     hair slower, every so often the headset would have nothing new and show a
+     frame twice: that is the judder you feel. The tiny surplus adds up to one
+     spare frame every 2-3 minutes, which the headset drops - far less visible
+     than a repeat.
+     Cap the game in RivaTuner only. Leave the in-game limiter and V-Sync off.
+
+  3. METEOR'S VIRTUAL MONITOR: 1000 Hz, on purpose. When it ran at 72 Hz it
+     drifted against the game's frames: the host kept re-timing (about six
+     times a minute) and long judder bursts followed. At 1000 Hz each frame is
+     picked up the moment the game finishes it.
+
+  On the headset, each refresh shows the newest frame that has arrived and
+  skips older ones (the two-phase latch), with no extra frame of delay.
+
+  What this cannot fix: a game that stops making frames for a moment. Some
+  games (CoD among them) pause for 30-50 ms a few times a minute, even on the
+  PC's own screen. Those show as a hitch in any streaming app. Helps: free disk
+  space on the game's drive, the game installed on the fastest drive, texture
+  quality one step lower, antivirus scanning paused while you play.
+
+  Also:
+  - Keep other windows closed or minimised on the PC while streaming; windows
+    on the virtual monitor caused 110-120 ms freezes in testing.
+  - Keep "Display pacing" / Balanced Pacing as you like it; the latch handles
+    timing either way.
+
+
+SUPPORT THIS WORK
+-----------------
+This add-on is free. If it made your streaming better, you can leave a tip:
+  [Ko-fi link to be added]
+(Tips go to the author of this add-on, not to the Nightfall developers.)
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+  Black or blank in the headset   Close and reopen Nightfall; check Meteor runs.
+  Judder came back after a reboot Run "PC setup - check.cmd": the virtual
+                                  monitor should show its highest rate, and
+                                  RivaTuner 72.006.
+  Room or TV looks wrong / slow   Turn them off (or Restore Nightfall.cmd) and
+                                  tell the developer what you saw.
