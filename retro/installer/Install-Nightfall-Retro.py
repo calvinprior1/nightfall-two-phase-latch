@@ -73,7 +73,7 @@ def sha256_file(path):
 def fetch(url, path, expected_sha256, what):
     """Download a missing file from GitHub and check it before use."""
     import urllib.request
-    print(f"  {what} is not in this folder; downloading it from GitHub...")
+    print(f"  Not in this folder: {what}. Downloading it from GitHub...")
     temporary = path + ".part"
     with urllib.request.urlopen(url, timeout=120) as response, open(temporary, "wb") as out:
         total = int(response.headers.get("Content-Length") or 0)
