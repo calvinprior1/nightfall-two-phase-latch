@@ -1,0 +1,9 @@
+{
+ "world": {"color": [0.008, 0.009, 0.016], "strength": 1.0},
+ "sun": {"strength": 3.2, "angle_deg": 1.5},
+ "pendant": {"power": 70.0},
+ "uplight": {"power": 30.0},
+ "lava": {"power": 0.6},
+ "picture": {"color": [0.42, 0.40, 0.55], "strength": 1.4},
+ "emission": {"outside": 1.0, "vcr_display": 1.5, "hifi_display": 1.5, "bulb": 6.0, "tv_led": 3.0, "console_led": 3.0, "lava_glass": 2.0}
+}

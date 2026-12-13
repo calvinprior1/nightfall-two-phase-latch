@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightfall CRT and 90s room preview</title>
+<meta name="claude:search" content="An interactive 3D design preview of a realistic late-1990s widescreen tube television with a games console, in a 1990s bedroom, planned for the Nightfall headset app. Orbit the set from every side, sit at the viewing seat, and move a distance slider while a readout shows how sharp small text would look on a Quest 3 headset. A text check compares sample game text on the PC with a simulation of the headset view.">
+<style>
+:root{
+  /* one dark world: graphite panels, phosphor-teal accent, warm amber for warnings */
+  --bg:#0c0e11; --panel:rgba(16,19,23,.86); --line:#2b3139; --ink:#e8e4da; --dim:#9ba4ae;
+  --accent:#62d3c2; --warm:#f0b46a; --bad:#ff7b6b;
+  --display:"Chakra Petch","Trebuchet MS",sans-serif; --body:"IBM Plex Sans","Segoe UI",sans-serif;
+  color-scheme:dark;
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<style>
+#stage{position:fixed;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:grab;outline:none}
+#stage:active{cursor:grabbing}
+#stage:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+</style>
+<canvas id="stage" tabindex="0" aria-label="3D preview. Drag to look around, pinch or scroll to zoom, arrow keys also work."></canvas>
+
+<style>
+.hud{position:fixed;left:0;right:0;display:flex;gap:8px;flex-wrap:wrap;padding:12px 16px;pointer-events:none}
+.hud > *{pointer-events:auto}
+#top{top:0;align-items:flex-start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 13px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);box-sizing:border-box}
+#info{max-width:min(470px,100%)}
+.title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+h1{font-family:var(--display);font-weight:600;font-size:17px;letter-spacing:.03em;margin:0;text-wrap:balance}
+h2{font-family:var(--display);font-weight:600;font-size:14px;letter-spacing:.03em;margin:0 0 6px}
+.tag{font-family:var(--display);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--warm);border:1px solid rgba(240,180,106,.45);border-radius:999px;padding:1px 8px}
+p{margin:4px 0 0;font-size:13px;line-height:1.45;color:var(--dim)}
+.readout{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.chip{font-family:var(--display);font-size:12px;font-weight:600;letter-spacing:.03em;border-radius:6px;padding:3px 8px;border:1px solid}
+.chip.good{color:var(--accent);border-color:rgba(98,211,194,.55);background:rgba(98,211,194,.12)}
+.chip.soft{color:var(--warm);border-color:rgba(240,180,106,.55);background:rgba(240,180,106,.12)}
+.chip.bad{color:var(--bad);border-color:rgba(255,123,107,.55);background:rgba(255,123,107,.12)}
+#nums{font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums}
+#note{font-size:12.5px}
+</style>
+<section class="hud" id="top" aria-label="Information">
+  <div class="card" id="info">
+    <div class="title"><h1>CRT set and 90s room</h1><span class="tag">Design preview &middot; sample picture</span></div>
+    <p id="blurb">The room with the set and a games console. Drag to look around.</p>
+    <div class="readout" aria-live="polite">
+      <span class="chip good" id="verdict">Small text legible</span>
+      <span id="nums"></span>
+    </div>
+    <p id="note"></p>
+  </div>
+
+<style>
+#checkPanel{width:min(340px,100%)}
+#checkPanel[hidden]{display:none}
+#checkPanel{overflow-y:auto}
+@media (max-width:600px){body.checking #blurb,body.checking #note{display:none} #bottom{gap:6px;padding:8px 10px} button{padding:6px 8px} label[for=dist]{display:none}}
+figure{margin:6px 0 0}
+figure canvas{display:block;width:100%;height:auto;border-radius:6px;background:#000}
+figcaption{font-size:12px;color:var(--dim);margin-top:3px}
+.fine{font-size:11.5px}
+</style>
+  <div class="card" id="checkPanel" hidden>
+    <h2>Small text from this seat</h2>
+    <figure><canvas id="cSrc" width="640" height="280"></canvas><figcaption>On your PC, at the stream's own resolution</figcaption></figure>
+    <figure><canvas id="cSim" width="640" height="280"></canvas><figcaption id="simCap">In the headset</figcaption></figure>
+    <p class="fine">Simulated from Quest 3's 25 pixels per degree. Lens softening is not included, so the outer parts of the real view are a little softer.</p>
+  </div>
+</section>
+
+<style>
+#bottom{bottom:0;justify-content:center;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.group{display:flex;align-items:center;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px;flex-wrap:wrap}
+button{font-family:var(--display);font-size:13px;letter-spacing:.02em;background:transparent;border:1px solid transparent;border-radius:7px;padding:7px 10px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--line)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button[aria-pressed="true"]{background:rgba(98,211,194,.15);border-color:rgba(98,211,194,.55);color:var(--accent)}
+label{font-family:var(--display);font-size:12px;color:var(--dim);padding-left:6px}
+select{background:#14181d;border:1px solid var(--line);border-radius:7px;padding:6px 6px;font-size:13px}
+input[type=range]{width:min(150px,32vw);accent-color:var(--accent)}
+output{font-family:var(--display);font-size:13px;min-width:52px;font-variant-numeric:tabular-nums}
+#fail{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center}
+</style>
+<section class="hud" id="bottom" aria-label="Controls">
+  <div class="group" role="group" aria-label="Scene">
+    <button id="modeTv" aria-pressed="false">TV in passthrough</button>
+    <button id="modeRoom" aria-pressed="true">90s room</button>
+  </div>
+  <div class="group" role="group" aria-label="View" id="views"></div>
+  <div class="group" role="group" aria-label="Viewing distance">
+    <label for="dist">Distance</label>
+    <input id="dist" type="range" min="0.40" max="2.50" step="0.01" value="0.58">
+    <output id="distOut" for="dist">0.58 m</output>
+    <button id="snap">Sharp distance</button>
+    <button id="check" aria-pressed="false">Text check</button>
+  </div>
+  <div class="group" role="group" aria-label="Set and stream">
+    <label for="size">TV</label>
+    <select id="size"><option value="28">28-inch</option><option value="32" selected>32-inch</option><option value="36">36-inch</option></select>
+    <label for="res">Stream</label>
+    <select id="res"><option value="720">1280 &times; 720</option><option value="1080" selected>1920 &times; 1080</option><option value="1440">2560 &times; 1440</option></select>
+    <button id="crt" aria-pressed="false">CRT filter</button>
+  </div>
+</section>
+
+<div id="fail"><div class="card"><h1>3D could not start</h1><p>This preview needs WebGL 2. Try Chrome or Safari on a phone or computer.</p></div></div>
+<script>setTimeout(function(){if(!window.__ready){document.getElementById('fail').style.display='flex';}},15000);</script>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as T from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ================= what the headset can resolve ================= */
+const PPD = 25;            // Meta's figure for Quest 3: 25 pixels per degree
+const MIN_COMFORT = 0.5;   // Meta: things you look at for long should be at least 0.5 m away
+const TARGET_DEG = 60;     // picture width the seat is placed for: wide enough for small text, narrow enough to take in at once
+const SMALL_TEXT = 12;     // typical small HUD text, pixels high on a 1080p screen
+const SIZES = {28: {w: 0.587, h: 0.330}, 32: {w: 0.675, h: 0.380}, 36: {w: 0.753, h: 0.423}};   // visible picture of 16:9 tube sets, metres
+const RES = {720: [1280, 720], 1080: [1920, 1080], 1440: [2560, 1440]};
+const BASE_W = 0.675;      // the model is built as a 32-inch set and scaled
+
+const reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+const state = {mode: 'room', view: 'overview', size: 32, res: 1080, dist: 0.58, crt: false, spin: false, check: false};
+
+/* ================= renderer ================= */
+const canvas = document.getElementById('stage');
+let renderer;
+try { renderer = new T.WebGLRenderer({canvas, antialias: true, powerPreference: 'high-performance'}); }
+catch (e) { document.getElementById('fail').style.display = 'flex'; throw e; }
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+renderer.toneMapping = T.AgXToneMapping;
+renderer.toneMappingExposure = 1.25;
+const scene = new T.Scene();
+const camera = new T.PerspectiveCamera(45, 1, 0.03, 80);
+const pmrem = new T.PMREMGenerator(renderer);
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+/* ================= procedural texture kit ================= */
+function rng(seed) { let s = (seed >>> 0) || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+function valueNoise(seed) {
+  const r = rng(seed), perm = new Uint8Array(512), vals = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { perm[i] = i; vals[i] = r(); }
+  for (let i = 255; i > 0; i--) { const j = (r() * (i + 1)) | 0; const t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+  for (let i = 0; i < 256; i++) perm[256 + i] = perm[i];
+  return (x, y, px, py) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const x0 = ((xi % px) + px) % px, y0 = ((yi % py) + py) % py, x1 = (x0 + 1) % px, y1 = (y0 + 1) % py;
+    const h = (a, b) => vals[perm[perm[a & 255] + (b & 255)]];
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = h(x0, y0), b = h(x1, y0), c = h(x0, y1), d = h(x1, y1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+}
+function fbm(n, x, y, oct, px, py) { let s = 0, a = 0.5, f = 1, norm = 0; for (let o = 0; o < oct; o++) { s += a * n(x * f, y * f, px * f, py * f); norm += a; a *= 0.5; f *= 2; } return s / norm; }
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function toTex(c, srgb = true, rx = 1, ry = 1) {
+  const t = new T.CanvasTexture(c);
+  t.colorSpace = srgb ? T.SRGBColorSpace : T.NoColorSpace;
+  t.anisotropy = Math.min(8, maxAniso);
+  t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry);
+  return t;
+}
+// height field (0..1, tileable) to a tangent-space normal map
+function normalCanvas(h, W, H, strength) {
+  const c = makeCanvas(W, H), g = c.getContext('2d'), img = g.createImageData(W, H), d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const xl = (x - 1 + W) % W, xr = (x + 1) % W, yu = (y - 1 + H) % H, yd = (y + 1) % H;
+    const dx = (h[y * W + xr] - h[y * W + xl]) * strength, dy = (h[yd * W + x] - h[yu * W + x]) * strength;
+    let nx = -dx, ny = dy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    const i = (y * W + x) * 4; d[i] = (nx * 0.5 + 0.5) * 255; d[i + 1] = (ny * 0.5 + 0.5) * 255; d[i + 2] = (nz * 0.5 + 0.5) * 255; d[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0); return c;
+}
+function pixelsFrom(W, H, fn) { // fn(x,y) -> [r,g,b]
+  const c = makeCanvas(W, H), g = c.getContext('2d'), img = g.createImageData(W, H), d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const p = fn(x, y), i = (y * W + x) * 4; d[i] = p[0]; d[i + 1] = p[1]; d[i + 2] = p[2]; d[i + 3] = 255; }
+  g.putImageData(img, 0, 0); return c;
+}
+
+const TX = {};
+// fine moulded-plastic grain
+{
+  const S = 256, n = valueNoise(11), h = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) h[y * S + x] = fbm(n, x / S * 64, y / S * 64, 2, 64, 64);
+  TX.plasticN = toTex(normalCanvas(h, S, S, 1.6), false, 3, 3);
+}
+// woodchip wallpaper, painted magnolia (1 tile = 1 m)
+{
+  const S = 512, r = rng(5), n = valueNoise(3), h = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) h[i] = fbm(n, (i % S) / S * 12, ((i / S) | 0) / S * 12, 3, 12, 12) * 0.22;
+  for (let k = 0; k < 3200; k++) {
+    const cx = Math.round(r() * S), cy = Math.round(r() * S), rx = 1.4 + r() * 3.6, ry = 0.9 + r() * 2.2, a = r() * Math.PI, amp = 0.55 + r() * 0.5;
+    const ca = Math.cos(a), sa = Math.sin(a), Rr = Math.ceil(Math.max(rx, ry)) + 1;
+    for (let dy = -Rr; dy <= Rr; dy++) for (let dx = -Rr; dx <= Rr; dx++) {
+      const qx = (dx * ca + dy * sa) / rx, qy = (-dx * sa + dy * ca) / ry, q = qx * qx + qy * qy; if (q > 1) continue;
+      const X = ((cx + dx) % S + S) % S, Y = ((cy + dy) % S + S) % S, idx = Y * S + X;
+      h[idx] = Math.max(h[idx], 0.2 + amp * Math.sqrt(1 - q) * 0.8);
+    }
+  }
+  TX.wallN = toTex(normalCanvas(h, S, S, 2.4), false);
+  const m = valueNoise(9);
+  TX.wall = toTex(pixelsFrom(S, S, (x, y) => { const v = (h[y * S + x] - 0.3) * 10 + (fbm(m, x / S * 3, y / S * 3, 3, 3, 3) - 0.5) * 9; return [233 + v, 222 + v, 201 + v * 0.9]; }));
+}
+// cut-pile carpet, muted blue-grey (1 tile = 0.4 m)
+{
+  const S = 256, n = valueNoise(21), r = rng(4), h = new Float32Array(S * S);
+  const c = pixelsFrom(S, S, (x, y) => {
+    const low = fbm(n, x / S * 6, y / S * 6, 3, 6, 6), fib = r(); h[y * S + x] = fib * 0.75 + low * 0.25;
+    const k = 0.8 + low * 0.32 + (fib - 0.5) * 0.24, fl = fib > 0.988 ? 34 : 0;
+    return [70 * k + fl, 80 * k + fl, 92 * k + fl * 0.9];
+  });
+  TX.carpet = toTex(c); TX.carpetN = toTex(normalCanvas(h, S, S, 1.4), false);
+}
+// black-ash veneer, very 1990s
+{
+  const W = 512, H = 256, n = valueNoise(8);
+  TX.ash = toTex(pixelsFrom(W, H, (x, y) => {
+    const g = fbm(n, x / W * 3, y / H * 46 + fbm(n, x / W * 2, y / H * 2, 2, 2, 2) * 6, 3, 3, 46);
+    const v = 15 + Math.pow(g, 3.2) * 70; return [v * 1.05, v * 0.95, v * 0.88];
+  }));
+}
+// honey pine with knots
+{
+  const W = 512, H = 256, n = valueNoise(17), r = rng(23), knots = [];
+  for (let i = 0; i < 2; i++) knots.push([r() * W, r() * H, 3.5 + r() * 3]);
+  TX.pine = toTex(pixelsFrom(W, H, (x, y) => {
+    let yy = y / H * 44 + fbm(n, x / W * 2, y / H * 3, 3, 2, 3) * 4;
+    for (const k of knots) { const dx = (x - k[0]) / 3.2, dy = y - k[1], d2 = dx * dx + dy * dy; yy += k[2] * 30 / (d2 + 30); }
+    const ring = Math.pow(0.5 + 0.5 * Math.sin(yy * Math.PI * 2), 6), fine = fbm(n, x / W * 40, y / H * 4, 2, 40, 4);
+    let kn = 0; for (const k of knots) { const dx = (x - k[0]) / 2.4, dy = (y - k[1]), d = Math.sqrt(dx * dx + dy * dy); kn = Math.max(kn, Math.max(0, 1 - d / k[2])); }
+    const base = 1 - ring * 0.17 - (fine - 0.5) * 0.1 - kn * 0.3;
+    return [198 * base, 160 * base, 114 * base];
+  }));
+}
+// woven fabric bump
+{
+  const S = 128, h = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const a = Math.sin(x / S * Math.PI * 2 * 32), b = Math.sin(y / S * Math.PI * 2 * 32); h[y * S + x] = 0.5 + 0.25 * (((x >> 2) + (y >> 2)) % 2 ? a : b); }
+  TX.fabricN = toTex(normalCanvas(h, S, S, 1.2), false, 6, 6);
+}
+// perforated speaker grille
+{
+  const W = 128, H = 256, c = makeCanvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#2a2c30'; g.fillRect(0, 0, W, H);
+  const hgt = new Float32Array(W * H).fill(1);
+  g.fillStyle = '#060606';
+  for (let row = 0, y = 4; y < H; y += 6, row++) for (let x = 3 + (row % 2) * 3; x < W; x += 6) {
+    g.beginPath(); g.arc(x, y, 1.7, 0, Math.PI * 2); g.fill();
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (dx * dx + dy * dy <= 3) { const X = (x + dx + W) % W, Y = (y + dy + H) % H; hgt[Y * W + X] = 0; }
+  }
+  TX.grille = toTex(c, true); TX.grilleN = toTex(normalCanvas(hgt, W, H, 1.5), false);
+}
+// tube-cabinet vents: u runs round the shell from the right side, v from front (0) to back (1)
+{
+  const W = 1024, H = 512, c = makeCanvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#2b2d31'; g.fillRect(0, 0, W, H);
+  const hgt = new Float32Array(W * H).fill(1);
+  const slot = (u0, v0, u1, v1) => {
+    const x0 = Math.round(u0 * W), x1 = Math.round(u1 * W), y0 = Math.round((1 - v1) * H), y1 = Math.round((1 - v0) * H);
+    g.fillStyle = '#050505'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) hgt[((y + H) % H) * W + ((x + W) % W)] = 0;
+  };
+  for (let k = 0; k < 15; k++) { const u = 0.16 + k * 0.0135; slot(u, 0.32, u + 0.0062, 0.62); slot(u, 0.66, u + 0.0062, 0.86); }
+  for (let k = 0; k < 6; k++) { const v = 0.56 + k * 0.05; slot(0.465, v, 0.535, v + 0.022); slot(0.955, v, 1.0, v + 0.022); slot(0.0, v, 0.045, v + 0.022); }
+  TX.vent = toTex(c, true); TX.ventN = toTex(normalCanvas(hgt, W, H, 2.0), false);
+}
+// radiator convector channels
+{
+  const W = 256, H = 64, h = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) h[y * W + x] = 0.5 + 0.5 * Math.cos(x / 16 * Math.PI * 2);
+  TX.radN = toTex(normalCanvas(h, W, H, 1.8), false, 4, 1);
+}
+// soft contact shadow and corner occlusion
+{
+  const c = makeCanvas(128, 128), g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(0,0,0,0.78)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.42)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); TX.blob = new T.CanvasTexture(c);
+  const a = makeCanvas(4, 128), ag = a.getContext('2d'), lg = ag.createLinearGradient(0, 128, 0, 0);
+  lg.addColorStop(0, 'rgba(0,0,0,0.42)'); lg.addColorStop(0.35, 'rgba(0,0,0,0.14)'); lg.addColorStop(1, 'rgba(0,0,0,0)');
+  ag.fillStyle = lg; ag.fillRect(0, 0, 4, 128); TX.ao = new T.CanvasTexture(a);
+}
+
+/* ================= helpers ================= */
+const V2 = (a, b) => new T.Vector2(a, b === undefined ? a : b);
+function std(color, rough, metal = 0, extra = {}) { return new T.MeshStandardMaterial(Object.assign({color, roughness: rough, metalness: metal}, extra)); }
+function phys(opts) { return new T.MeshPhysicalMaterial(opts); }
+function mesh(geo, mat, x = 0, y = 0, z = 0, parent = scene, cast = true) { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; parent.add(m); return m; }
+function rbox(w, h, d, r, mat, x, y, z, parent, cast = true) { const rr = Math.max(0.0005, Math.min(r, w / 2 - 1e-4, h / 2 - 1e-4, d / 2 - 1e-4)); return mesh(new RoundedBoxGeometry(w, h, d, 3, rr), mat, x, y, z, parent, cast); }
+function box(w, h, d, mat, x, y, z, parent, cast = true) { return mesh(new T.BoxGeometry(w, h, d), mat, x, y, z, parent, cast); }
+function cyl(rt, rb, h, mat, x, y, z, parent, seg = 24, cast = true) { return mesh(new T.CylinderGeometry(rt, rb, h, seg), mat, x, y, z, parent, cast); }
+function planeUV(w, h, tile) { const g = new T.PlaneGeometry(w, h); const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / tile, uv.getY(i) * h / tile); return g; }
+function blob(w, d, x, y, z, parent, opacity = 1) {
+  const m = new T.Mesh(new T.PlaneGeometry(w, d), new T.MeshBasicMaterial({map: TX.blob, transparent: true, depthWrite: false, opacity, color: 0x000000, polygonOffset: true, polygonOffsetFactor: -2}));
+  m.rotation.x = -Math.PI / 2; m.position.set(x, y + 0.001, z); m.renderOrder = 1; parent.add(m); return m;
+}
+function textCanvas(w, h, draw) { const c = makeCanvas(w, h); draw(c.getContext('2d'), w, h); return c; }
+
+/* ================= the picture: an original racing-game frame ================= */
+const GW = 1024, GH = 576, game = makeCanvas(GW, GH), gg = game.getContext('2d');
+const gameTex = new T.CanvasTexture(game); gameTex.colorSpace = T.SRGBColorSpace; gameTex.anisotropy = Math.min(8, maxAniso);
+function drawGame(t) {
+  const hz = GH * 0.47, ph = (t * 1.9) % 1;
+  let gr = gg.createLinearGradient(0, 0, 0, hz);
+  gr.addColorStop(0, '#0f1734'); gr.addColorStop(0.5, '#3b2f63'); gr.addColorStop(0.84, '#b85a72'); gr.addColorStop(1, '#f0a05c');
+  gg.fillStyle = gr; gg.fillRect(0, 0, GW, hz);
+  gg.fillStyle = 'rgba(255,255,255,.7)'; const sr = rng(3); for (let i = 0; i < 60; i++) gg.fillRect(sr() * GW, sr() * hz * 0.5, 1.4, 1.4);
+  const sx = GW * 0.56, sy = hz - 28; const sg = gg.createLinearGradient(0, sy - 96, 0, sy + 96); sg.addColorStop(0, '#ffe08a'); sg.addColorStop(1, '#ff6a4a');
+  gg.fillStyle = sg; gg.beginPath(); gg.arc(sx, sy, 92, 0, Math.PI * 2); gg.fill();
+  gg.fillStyle = '#c4627a'; for (let i = 0; i < 6; i++) gg.fillRect(sx - 100, sy + 6 + i * 13, 200, 3 + i * 1.3);
+  gg.fillStyle = '#231a3a'; gg.beginPath(); gg.moveTo(0, hz);
+  for (let x = 0; x <= GW; x += 32) gg.lineTo(x, hz - 18 - Math.abs(Math.sin(x * 0.011)) * 46 - Math.abs(Math.sin(x * 0.037)) * 14);
+  gg.lineTo(GW, hz); gg.fill();
+  gg.fillStyle = '#120f1f'; const br = rng(9); for (let x = 40; x < GW - 40; x += 18) { const bh = 8 + br() * 34; if (br() > 0.35) gg.fillRect(x, hz - bh, 14, bh); }
+  gr = gg.createLinearGradient(0, hz, 0, GH); gr.addColorStop(0, '#171225'); gr.addColorStop(1, '#06050b'); gg.fillStyle = gr; gg.fillRect(0, hz, GW, GH - hz);
+  const curve = reduceMotion ? 0 : Math.sin(t * 0.35) * 70, cxAt = (y) => GW / 2 + curve * Math.pow(1 - (y - hz) / (GH - hz), 2), half = (y) => (y - hz) / (GH - hz) * 560 + 4;
+  gg.fillStyle = '#26232f'; gg.beginPath();
+  for (let y = hz; y <= GH; y += 6) gg.lineTo(cxAt(y) - half(y), y);
+  for (let y = GH; y >= hz; y -= 6) gg.lineTo(cxAt(y) + half(y), y);
+  gg.fill();
+  for (let z = 1.0; z < 34; z += 1.6) {
+    const za = z - ph * 1.6; if (za < 0.7) continue;
+    const y1 = hz + (GH - hz) / za, y2 = hz + (GH - hz) / (za + 0.8); if (y1 > GH + 40) continue;
+    gg.fillStyle = 'rgba(236,230,214,.85)'; gg.beginPath();
+    gg.moveTo(cxAt(y1) - half(y1) * 0.016, y1); gg.lineTo(cxAt(y1) + half(y1) * 0.016, y1); gg.lineTo(cxAt(y2) + half(y2) * 0.016, y2); gg.lineTo(cxAt(y2) - half(y2) * 0.016, y2); gg.fill();
+    for (const s of [-1, 1]) { const px = cxAt(y1) + s * half(y1) * 1.08, pw = Math.max(1, half(y1) * 0.012), phh = Math.max(2, (y1 - hz) * 0.16);
+      gg.fillStyle = '#cfcab9'; gg.fillRect(px - pw / 2, y1 - phh, pw, phh); gg.fillStyle = '#ff5a3c'; gg.fillRect(px - pw / 2, y1 - phh, pw, Math.max(1, phh * 0.18)); }
+  }
+  const cx = GW / 2, cy = GH - 62;
+  gg.fillStyle = 'rgba(0,0,0,.5)'; gg.beginPath(); gg.ellipse(cx, cy + 42, 150, 16, 0, 0, Math.PI * 2); gg.fill();
+  gg.fillStyle = '#5c1a22'; gg.beginPath(); gg.moveTo(cx - 140, cy + 36); gg.lineTo(cx - 128, cy - 8); gg.lineTo(cx + 128, cy - 8); gg.lineTo(cx + 140, cy + 36); gg.fill();
+  gg.fillStyle = '#7b2530'; gg.beginPath(); gg.moveTo(cx - 92, cy - 8); gg.lineTo(cx - 70, cy - 44); gg.lineTo(cx + 70, cy - 44); gg.lineTo(cx + 92, cy - 8); gg.fill();
+  gg.fillStyle = '#1a1622'; gg.beginPath(); gg.moveTo(cx - 80, cy - 10); gg.lineTo(cx - 64, cy - 38); gg.lineTo(cx + 64, cy - 38); gg.lineTo(cx + 80, cy - 10); gg.fill();
+  gg.fillStyle = '#ff3b2f'; gg.fillRect(cx - 132, cy + 2, 54, 12); gg.fillRect(cx + 78, cy + 2, 54, 12);
+  gg.fillStyle = '#121016'; gg.fillRect(cx - 150, cy + 30, 34, 18); gg.fillRect(cx + 116, cy + 30, 34, 18);
+  gg.fillStyle = '#d9d4c8'; gg.fillRect(cx - 26, cy + 18, 52, 12);
+  hud(gg, GW / 1920, false);
+  gameTex.needsUpdate = true;
+}
+// HUD drawn in 1080p pixel units times s; shared by the TV picture and the text check
+function hud(g, s, panel) {
+  const F = (px, w = 600) => `${w} ${px * s}px "Chakra Petch", "Trebuchet MS", sans-serif`;
+  const B = (px, w = 500) => `${w} ${px * s}px "IBM Plex Sans", "Segoe UI", sans-serif`;
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  if (!panel) {
+    g.fillStyle = 'rgba(8,10,16,.55)'; g.fillRect(36 * s, 30 * s, 250 * s, 92 * s);
+    g.fillStyle = '#f2efe6'; g.font = F(34); g.fillText('LAP 2/3', 52 * s, 72 * s);
+    g.font = F(22, 500); g.fillStyle = '#62d3c2'; g.fillText('0:48.217', 52 * s, 106 * s);
+    g.textAlign = 'right'; g.fillStyle = '#f2efe6'; g.font = F(46, 700); g.fillText('3', 1840 * s, 86 * s);
+    g.font = F(24, 500); g.fillText('/8', 1884 * s, 86 * s);
+    g.font = F(96, 700); g.fillText('142', 1780 * s, 1010 * s); g.font = F(30, 500); g.fillText('MPH', 1880 * s, 1010 * s);
+    g.textAlign = 'left';
+  }
+  const x0 = panel ? 22 * s : 40 * s, y0 = panel ? 20 * s : 820 * s;
+  if (!panel) { g.fillStyle = 'rgba(8,10,16,.5)'; g.fillRect(x0 - 12 * s, y0 - 22 * s, 520 * s, 214 * s); }
+  const lines = [
+    [18, '#f2efe6', 'Checkpoint 3   +12.4 s', 600],
+    [14, '#d9d4c8', 'Best lap 1:12.38   Last lap 1:14.02', 500],
+    [12, '#c9c4b8', 'K. Mercer overtook D. Lowe at Harbour Bend', 500],
+    [12, '#c9c4b8', 'Pit lane open  ·  Tyres 62%  ·  Fuel 7.4 laps', 500],
+    [10, '#b9b4a8', 'Hold the right trigger to boost. Press Start for options.', 500],
+    [10, '#b9b4a8', 'Sector times 23.91  24.66  25.02   Gap to 2nd +0.84 s', 500]
+  ];
+  let y = y0;
+  for (const [px, col, txt, w] of lines) { y += (px + 13) * s; g.fillStyle = col; g.font = B(px, w); g.fillText(txt, x0, y); }
+  if (panel) {
+    const mx = 520 * s, my = 138 * s, mr = 96 * s;
+    g.strokeStyle = 'rgba(242,239,230,.6)'; g.lineWidth = 2 * s; g.beginPath(); g.arc(mx, my, mr, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = '#62d3c2'; g.lineWidth = 5 * s; g.beginPath(); g.moveTo(mx - 70 * s, my + 40 * s); g.quadraticCurveTo(mx - 10 * s, my - 90 * s, mx + 60 * s, my - 20 * s); g.quadraticCurveTo(mx + 90 * s, my + 10 * s, mx + 30 * s, my + 60 * s); g.stroke();
+    g.fillStyle = '#e8e4da'; g.font = B(11, 500); g.textAlign = 'center';
+    g.fillText('Harbour Bend', mx - 22 * s, my - 52 * s); g.fillText('Pits', mx + 58 * s, my + 34 * s); g.fillText('Tunnel', mx - 52 * s, my + 66 * s);
+    g.textAlign = 'left';
+  }
+}
+drawGame(0);
+
+/* ================= the tube face ================= */
+const crtUniforms = {map: {value: gameTex}, uCrt: {value: 0}, uTime: {value: 0}};
+const pictureMat = new T.ShaderMaterial({
+  uniforms: crtUniforms,
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `
+    uniform sampler2D map; uniform float uCrt; uniform float uTime; varying vec2 vUv;
+    void main(){
+      vec2 uv = vUv;
+      vec3 col = texture2D(map, uv).rgb;
+      if (uCrt > 0.5) {                       // optional look: costs sharpness at headset resolution
+        float line = 0.5 + 0.5 * sin(uv.y * 576.0 * 3.14159);
+        col *= 0.74 + 0.26 * line;
+        float tri = fract(uv.x * 340.0);
+        vec3 mask = vec3(step(tri, 0.333), step(0.333, tri) * step(tri, 0.666), step(0.666, tri));
+        col *= 0.8 + 0.42 * mask;
+        col *= 0.985 + 0.015 * sin(uTime * 52.0 + uv.y * 7.0);
+      }
+      col = col * 1.08 + vec3(0.006, 0.008, 0.01);      // a lit tube is never pure black
+      vec2 c = uv - 0.5; col *= 1.0 - dot(c, c) * 0.32;  // tubes fall off a little at the corners
+      vec2 e = smoothstep(vec2(0.0), vec2(0.006), uv) * smoothstep(vec2(0.0), vec2(0.006), 1.0 - uv);
+      col *= e.x * e.y;
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }`
+});
+// reflections on the glass, added over the picture: the room reflected with a Fresnel falloff, no lamp hotspots
+const glassUniforms = {envMap: {value: null}, strength: {value: 1.0}};
+const glassMat = new T.ShaderMaterial({
+  uniforms: glassUniforms, transparent: true, blending: T.AdditiveBlending, depthWrite: false,
+  vertexShader: 'varying vec3 vW; varying vec3 vN; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `
+    uniform samplerCube envMap; uniform float strength; varying vec3 vW; varying vec3 vN;
+    void main(){
+      vec3 V = normalize(vW - cameraPosition), N = normalize(vN);
+      float F = 0.04 + 0.96 * pow(1.0 - max(dot(-V, N), 0.0), 5.0);
+      vec3 env = textureCube(envMap, reflect(V, N)).rgb;
+      gl_FragColor = vec4(env * F * strength, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
+
+/* ================= rounded-rectangle loft for the moulded rear shell ================= */
+function rrRing(w, h, r, perCorner, perEdge) {
+  r = Math.min(r, w / 2 - 1e-4, h / 2 - 1e-4); const hw = w / 2 - r, hh = h / 2 - r, p = [];
+  const seg = (x0, y0, x1, y1, n) => { for (let i = 1; i < n; i++) { const t = i / n; p.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]); } };
+  const arc = (cx, cy, a0) => { for (let i = 0; i <= perCorner; i++) { const a = a0 + i / perCorner * Math.PI / 2; p.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } };
+  p.push([w / 2, 0]); seg(w / 2, 0, w / 2, hh, perEdge);
+  arc(hw, hh, 0); seg(hw, h / 2, -hw, h / 2, perEdge * 2);
+  arc(-hw, hh, Math.PI / 2); seg(-w / 2, hh, -w / 2, -hh, perEdge * 2);
+  arc(-hw, -hh, Math.PI); seg(-hw, -h / 2, hw, -h / 2, perEdge * 2);
+  arc(hw, -hh, Math.PI * 1.5); seg(w / 2, -hh, w / 2, 0, perEdge);
+  return p;
+}
+function loft(sections) {
+  const pos = [], uv = [], idx = [], rings = sections.map(s => rrRing(s.w, s.h, s.r, 6, 4)), N = rings[0].length;
+  const z0 = sections[0].z, zl = sections[sections.length - 1].z;
+  rings.forEach((ring, si) => {
+    const s = sections[si], lens = [0]; for (let i = 1; i <= N; i++) { const a = ring[i - 1], b = ring[i % N]; lens.push(lens[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+    for (let i = 0; i <= N; i++) { const q = ring[i % N]; pos.push(q[0], q[1] + (s.y || 0), s.z); uv.push(lens[i] / lens[N], (z0 - s.z) / (z0 - zl)); }
+  });
+  const Rn = N + 1;
+  for (let s = 0; s < sections.length - 1; s++) for (let i = 0; i < N; i++) { const a = s * Rn + i, b = a + 1, c = a + Rn, d = c + 1; idx.push(a, c, b, b, c, d); }
+  const last = sections[sections.length - 1], ring = rings[rings.length - 1], base = pos.length / 3;   // flat back, own vertices
+  for (let i = 0; i < N; i++) { pos.push(ring[i][0], ring[i][1] + (last.y || 0), last.z); uv.push(0.5, 1); }
+  const ci = pos.length / 3; pos.push(0, last.y || 0, last.z); uv.push(0.5, 1);
+  for (let i = 0; i < N; i++) idx.push(ci, base + (i + 1) % N, base + i);
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+function rrShape(w, h, r, cx = 0, cy = 0, path = false) {
+  const s = path ? new T.Path() : new T.Shape(), x = cx - w / 2, y = cy - h / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r);
+  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h); s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s;
+}
+
+/* ================= the television (original design, built as a 32-inch widescreen set) ================= */
+const tvParts = {};
+function buildTV() {
+  const tv = new T.Group(), body = new T.Group(); tv.add(body);
+  const PW = 0.675, PH = 0.380, SIDE = 0.026, SPK = 0.080, TOP = 0.044, BOT = 0.098;
+  const W = PW + 2 * SIDE + 2 * SPK, H = PH + TOP + BOT, D = 0.50, BASE = 0.026;
+  const py = -H / 2 + BOT + PH / 2;                 // picture centre, relative to the bezel centre
+  body.position.y = H / 2 + BASE;                   // the set stands on y = 0
+
+  const bezel = phys({color: 0x222428, roughness: 0.36, metalness: 0, clearcoat: 0.3, clearcoatRoughness: 0.3, normalMap: TX.plasticN, normalScale: V2(0.12)});
+  const shell = std(0xffffff, 0.62, 0, {map: TX.vent, normalMap: TX.ventN, normalScale: V2(0.9)});
+  const matte = std(0x17181b, 0.72);
+  const front = rrShape(W, H, 0.03); front.holes.push(rrShape(PW + 0.014, PH + 0.014, 0.014, 0, py, true));
+  const fgeo = new T.ExtrudeGeometry(front, {depth: 0.045, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 4, curveSegments: 10});
+  mesh(fgeo, bezel, 0, 0, -0.053, body);           // front face lands on z = 0
+
+  // flat-faced tube: the picture, then reflections on the glass
+  const pic = mesh(new T.PlaneGeometry(PW + 0.004, PH + 0.004), pictureMat, 0, py, -0.035, body, false);
+  const glass = mesh(new T.PlaneGeometry(PW + 0.004, PH + 0.004), glassMat, 0, py, -0.0345, body, false);
+  glass.renderOrder = 2;
+  // dark tube surround seen through the recess
+  const surround = new T.Shape(); surround.moveTo(-PW / 2 - 0.02, py - PH / 2 - 0.02); surround.lineTo(PW / 2 + 0.02, py - PH / 2 - 0.02); surround.lineTo(PW / 2 + 0.02, py + PH / 2 + 0.02); surround.lineTo(-PW / 2 - 0.02, py + PH / 2 + 0.02); surround.lineTo(-PW / 2 - 0.02, py - PH / 2 - 0.02);
+  surround.holes.push(rrShape(PW + 0.002, PH + 0.002, 0.004, 0, py, true));
+  mesh(new T.ShapeGeometry(surround), std(0x08090a, 0.85), 0, 0, -0.0352, body, false);
+
+  // side speaker grilles
+  const grilleMat = std(0xffffff, 0.6, 0, {map: TX.grille, normalMap: TX.grilleN, normalScale: V2(0.8)});
+  for (const s of [-1, 1]) rbox(SPK - 0.014, PH + 0.02, 0.006, 0.004, grilleMat, s * (PW / 2 + SIDE + SPK / 2), py, 0.002, body, false);
+  // control strip: blank chrome badge, standby light, infrared window, flap seam, power and channel buttons
+  const ys = -H / 2 + BOT * 0.45;
+  mesh(new T.PlaneGeometry(0.08, 0.011), std(0xc4c8cd, 0.25, 0.9), 0, ys + 0.022, 0.0012, body, false);
+  const led = mesh(new T.CircleGeometry(0.0034, 20), new T.MeshStandardMaterial({color: 0x0b3d12, emissive: 0x29ff5a, emissiveIntensity: 1.6}), -W / 2 + 0.09, ys, 0.0013, body, false);
+  mesh(new T.PlaneGeometry(0.046, 0.016), phys({color: 0x1a0306, roughness: 0.12, clearcoat: 1}), -W / 2 + 0.14, ys, 0.0012, body, false);
+  mesh(new T.PlaneGeometry(0.34, 0.0022), std(0x08090a, 0.9), 0.06, ys - 0.016, 0.0012, body, false);
+  const pwr = cyl(0.0115, 0.0115, 0.008, std(0x34373c, 0.42, 0.1), W / 2 - 0.09, ys, 0.004, body, 28); pwr.rotation.x = Math.PI / 2;
+  for (let i = 0; i < 4; i++) rbox(0.016, 0.006, 0.004, 0.0015, std(0x2e3135, 0.5), -0.07 + i * 0.022, ys - 0.03, 0.002, body, false);
+
+  // moulded rear shell, tapering like a real tube cabinet
+  mesh(loft([
+    {w: W - 0.006, h: H - 0.006, r: 0.03, z: -0.045, y: 0},
+    {w: W - 0.03, h: H - 0.026, r: 0.04, z: -0.12, y: -0.006},
+    {w: W - 0.17, h: H - 0.1, r: 0.07, z: -0.26, y: -0.044},
+    {w: W - 0.33, h: H - 0.17, r: 0.08, z: -0.40, y: -0.079},
+    {w: W - 0.40, h: H - 0.205, r: 0.07, z: -D + 0.012, y: -0.0965},
+    {w: W - 0.412, h: H - 0.215, r: 0.064, z: -D, y: -0.1015}
+  ]), shell, 0, 0, 0, body);
+
+  // back panel: two SCART sockets, aerial socket, rating label, screws
+  const back = new T.Group(); back.position.set(0, -0.1015, -D - 0.0006); back.rotation.y = Math.PI; body.add(back);
+  mesh(new T.ShapeGeometry(rrShape(0.30, 0.20, 0.02), 8), matte, 0, 0, 0, back, false);
+  const scart = (x, y) => {
+    const s = new T.Shape(); s.moveTo(-0.024, 0.006); s.lineTo(0.021, 0.006); s.lineTo(0.024, 0.003); s.lineTo(0.024, -0.006); s.lineTo(-0.024, -0.006); s.lineTo(-0.024, 0.006);
+    mesh(new T.ShapeGeometry(rrShape(0.058, 0.022, 0.003)), std(0x9aa0a6, 0.3, 0.85), x, y, 0.001, back, false);
+    mesh(new T.ShapeGeometry(s), std(0x050505, 0.8), x, y, 0.002, back, false);
+  };
+  scart(-0.085, 0.05); scart(-0.085, 0.015);
+  const rf = cyl(0.007, 0.007, 0.014, std(0xb8bdc2, 0.3, 0.9), -0.085, -0.03, 0.007, back, 20); rf.rotation.x = Math.PI / 2;
+  mesh(new T.CircleGeometry(0.0028, 16), new T.MeshBasicMaterial({color: 0x050505}), -0.085, -0.03, 0.0145, back, false);
+  const label = toTex(textCanvas(512, 256, (g, w, h) => {
+    g.fillStyle = '#d8d4c9'; g.fillRect(0, 0, w, h); g.fillStyle = '#1b1b1b'; g.font = '700 30px Arial'; g.fillText('COLOUR TELEVISION', 22, 46);
+    g.font = '22px Arial'; g.fillText('MODEL  WT-32F8', 22, 88); g.fillText('220-240 V ~ 50 Hz   125 W', 22, 120); g.fillText('SERIAL  NF 9812 0417', 22, 152);
+    g.font = '15px Arial'; g.fillText('CAUTION: RISK OF ELECTRIC SHOCK. DO NOT REMOVE COVER.', 22, 196); g.fillText('NO USER-SERVICEABLE PARTS INSIDE. MADE 1998.', 22, 220);
+    g.strokeStyle = '#1b1b1b'; g.lineWidth = 3; g.strokeRect(6, 6, w - 12, h - 12);
+  }), true, 1, 1);
+  mesh(new T.PlaneGeometry(0.12, 0.06), std(0xffffff, 0.75, 0, {map: label}), 0.06, 0.04, 0.001, back, false);
+  for (const p of [[-0.13, 0.08], [0.13, 0.08], [-0.13, -0.08], [0.13, -0.08]]) { const s = cyl(0.0045, 0.0045, 0.003, std(0xb8bdc2, 0.3, 0.9), p[0], p[1], 0.0015, back, 12); s.rotation.x = Math.PI / 2; }
+  // mains lead out of the back and down behind the set
+  const lead = new T.CatmullRomCurve3([new T.Vector3(0.09, -0.15, -D + 0.01), new T.Vector3(0.1, -0.19, -D - 0.008), new T.Vector3(0.14, -H / 2 - BASE + 0.006, -D - 0.01), new T.Vector3(0.3, -H / 2 - BASE + 0.006, -D - 0.01)]);
+  mesh(new T.TubeGeometry(lead, 40, 0.0035, 8, false), std(0x0b0b0c, 0.6), 0, 0, 0, body);
+
+  // plinth the set stands on
+  rbox(W * 0.6, BASE, 0.3, 0.006, matte, 0, -H / 2 - BASE / 2 + 0.002, -0.22, body);
+
+  tvParts.W = W; tvParts.H = H + BASE; tvParts.D = D; tvParts.pic = pic; tvParts.led = led; tvParts.glass = glass;
+  return tv;
+}
+const tv = buildTV();
+scene.add(tv);
+
+/* ================= the games console and pad (original design) ================= */
+function buildConsole() {
+  const c = new T.Group();
+  const shell = phys({color: 0x2c2e32, roughness: 0.46, clearcoat: 0.18, clearcoatRoughness: 0.4, normalMap: TX.plasticN, normalScale: V2(0.18)});
+  const dark = std(0x111214, 0.7), trim = std(0x8b939b, 0.35, 0.7);
+  rbox(0.272, 0.052, 0.214, 0.012, shell, 0, 0.032, 0, c);
+  rbox(0.254, 0.016, 0.176, 0.008, shell, 0.004, 0.061, -0.012, c);
+  rbox(0.128, 0.008, 0.128, 0.005, phys({color: 0x34373c, roughness: 0.38, clearcoat: 0.3}), -0.058, 0.071, -0.016, c);
+  rbox(0.03, 0.004, 0.006, 0.0018, dark, -0.058, 0.0745, 0.044, c, false);
+  for (let i = 0; i < 7; i++) box(0.004, 0.002, 0.1, dark, 0.034 + i * 0.012, 0.0695, -0.02, c, false);
+  rbox(0.05, 0.004, 0.012, 0.002, dark, 0.085, 0.0705, 0.052, c, false);
+  rbox(0.014, 0.006, 0.01, 0.002, trim, 0.074, 0.0735, 0.052, c, false);
+  const ledC = mesh(new T.CircleGeometry(0.0028, 16), new T.MeshStandardMaterial({color: 0x0b3d12, emissive: 0x2cff5c, emissiveIntensity: 1.8}), 0.118, 0.0712, 0.052, c, false); ledC.rotation.x = -Math.PI / 2;
+  cyl(0.0075, 0.0075, 0.005, std(0x3a3d42, 0.45), 0.034, 0.0715, 0.05, c, 20);
+  for (const x of [-0.05, 0.02]) { rbox(0.038, 0.016, 0.004, 0.003, dark, x, 0.028, 0.1075, c, false); rbox(0.03, 0.007, 0.004, 0.002, std(0x050505, 0.9), x, 0.028, 0.109, c, false); }
+  box(0.2, 0.002, 0.002, trim, 0, 0.012, 0.108, c, false);
+  for (const p of [[-0.11, -0.085], [0.11, -0.085], [-0.11, 0.085], [0.11, 0.085]]) cyl(0.009, 0.009, 0.006, dark, p[0], 0.003, p[1], c, 14);
+  c.userData.port = new T.Vector3(-0.05, 0.028, 0.109);
+  return c;
+}
+function buildPad() {
+  const p = new T.Group();
+  const shell = phys({color: 0x2a2c30, roughness: 0.55, clearcoat: 0.1, normalMap: TX.plasticN, normalScale: V2(0.2)});
+  const dark = std(0x121315, 0.6);
+  rbox(0.11, 0.024, 0.052, 0.011, shell, 0, 0.012, 0, p);
+  for (const s of [-1, 1]) { const g = mesh(new T.CapsuleGeometry(0.019, 0.04, 6, 14), shell, s * 0.052, 0.012, 0.026, p); g.rotation.set(Math.PI / 2, 0, s * 0.42); }
+  box(0.024, 0.006, 0.008, dark, -0.032, 0.026, -0.004, p, false); box(0.008, 0.006, 0.024, dark, -0.032, 0.026, -0.004, p, false);
+  const btn = [0x6f7a85, 0x7d7266, 0x66766b, 0x77707f];
+  [[0, -0.012], [0.012, 0], [0, 0.012], [-0.012, 0]].forEach((q, i) => cyl(0.0052, 0.0052, 0.005, std(btn[i], 0.4), 0.032 + q[0], 0.026, -0.004 + q[1], p, 16, false));
+  for (const x of [-0.016, 0.016]) { cyl(0.009, 0.0075, 0.012, dark, x, 0.028, 0.018, p, 18); cyl(0.0095, 0.0095, 0.003, std(0x1c1d20, 0.75), x, 0.0345, 0.018, p, 18, false); }
+  for (const s of [-1, 1]) rbox(0.032, 0.008, 0.012, 0.003, dark, s * 0.034, 0.016, -0.03, p, false);
+  for (const x of [-0.008, 0.008]) rbox(0.008, 0.003, 0.004, 0.0014, dark, x, 0.025, -0.012, p, false);
+  p.userData.cable = new T.Vector3(0, 0.012, -0.03);
+  return p;
+}
+
+/* ================= passthrough stand-in: a neutral studio ================= */
+const studio = new T.Group(); scene.add(studio);
+{
+  const fade = makeCanvas(256, 256), fg = fade.getContext('2d'), gr = fg.createRadialGradient(128, 128, 30, 128, 128, 128);
+  gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.7, '#9a9a9a'); gr.addColorStop(1, '#000000'); fg.fillStyle = gr; fg.fillRect(0, 0, 256, 256);
+  const floor = mesh(new T.CircleGeometry(2.4, 64), std(0x474d55, 0.88, 0, {alphaMap: new T.CanvasTexture(fade), transparent: true}), 0, 0, 0, studio, false);
+  floor.rotation.x = -Math.PI / 2;
+  const dome = new T.Mesh(new T.SphereGeometry(20, 32, 16), new T.MeshBasicMaterial({side: T.BackSide, map: toTex(textCanvas(16, 256, (g, w, h) => {
+    const l = g.createLinearGradient(0, 0, 0, h); l.addColorStop(0, '#4c545e'); l.addColorStop(0.48, '#353b43'); l.addColorStop(0.53, '#2a2f36'); l.addColorStop(1, '#16191d'); g.fillStyle = l; g.fillRect(0, 0, w, h);
+  }), true)}));
+  studio.add(dome);
+  const key = new T.DirectionalLight(0xfff0dc, 1.7); key.position.set(1.8, 2.8, 2.4); key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, {left: -1.2, right: 1.2, top: 1.2, bottom: -1.2, near: 0.5, far: 9}); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.01; key.shadow.radius = 4;
+  studio.add(key);
+  const rim = new T.DirectionalLight(0xa9c8ff, 1.6); rim.position.set(-2.4, 1.6, -2.6); studio.add(rim);
+  studio.add(new T.HemisphereLight(0xdfe6f2, 0x3c3832, 0.22));
+}
+const roomEnvScene = new RoomEnvironment(renderer);
+const studioEnv = pmrem.fromScene(roomEnvScene, 0.04).texture;
+const studioCubeRT = new T.WebGLCubeRenderTarget(128, {type: T.HalfFloatType});
+{ const cc = new T.CubeCamera(0.05, 30, studioCubeRT); cc.updateMatrixWorld(true); cc.update(renderer, roomEnvScene); }
+
+/* ================= the 90s room ================= */
+const room = new T.Group(); scene.add(room);
+const seat = new T.Group(); room.add(seat);
+const R = {};
+{
+  const RW = 3.6, RD = 3.4, RH = 2.42, X0 = -RW / 2, X1 = RW / 2, Z0 = -RD / 2, Z1 = RD / 2;
+  R.Z0 = Z0;
+  const wallMat = std(0xffffff, 0.93, 0, {map: TX.wall, normalMap: TX.wallN, normalScale: V2(0.55)});
+  const gloss = std(0xf1eee6, 0.32);
+  const ash = std(0xffffff, 0.42, 0, {map: TX.ash});
+  const pine = std(0xffffff, 0.5, 0, {map: TX.pine});
+  const brass = std(0xc9a560, 0.3, 0.9), chrome = std(0xc4c8cd, 0.22, 0.95);
+
+  const carpet = TX.carpet.clone(); carpet.needsUpdate = true; carpet.repeat.set(RW / 0.4, RD / 0.4);
+  const carpetN = TX.carpetN.clone(); carpetN.needsUpdate = true; carpetN.repeat.set(RW / 0.4, RD / 0.4);
+  const floor = mesh(new T.PlaneGeometry(RW, RD), std(0xffffff, 0.97, 0, {map: carpet, normalMap: carpetN, normalScale: V2(0.7)}), 0, 0, 0, room, false);
+  floor.rotation.x = -Math.PI / 2;
+  const ceil = mesh(planeUV(RW, RD, 1), std(0xf3efe6, 0.95, 0, {normalMap: TX.wallN, normalScale: V2(0.25)}), 0, RH, 0, room, false);
+  ceil.rotation.x = Math.PI / 2;
+
+  // walls (UVs in metres); the left wall has the window opening and blocks the dusk light elsewhere
+  const WIN = {c: 0.15, w: 1.2, y0: 0.95, y1: 2.05};
+  function wall(w, x, z, ry, hole, cast = false) {
+    const s = new T.Shape(); s.moveTo(-w / 2, 0); s.lineTo(w / 2, 0); s.lineTo(w / 2, RH); s.lineTo(-w / 2, RH); s.lineTo(-w / 2, 0);
+    if (hole) { const p = new T.Path(); p.moveTo(hole[0], hole[2]); p.lineTo(hole[0], hole[3]); p.lineTo(hole[1], hole[3]); p.lineTo(hole[1], hole[2]); p.lineTo(hole[0], hole[2]); s.holes.push(p); }
+    const m = mesh(new T.ShapeGeometry(s), wallMat, x, 0, z, room, cast); m.rotation.y = ry; return m;
+  }
+  wall(RW, 0, Z0, 0); wall(RW, 0, Z1, Math.PI); wall(RD, X1, 0, -Math.PI / 2);
+  wall(RD, X0, 0, Math.PI / 2, [WIN.c - WIN.w / 2, WIN.c + WIN.w / 2, WIN.y0, WIN.y1], true);
+
+  // skirting boards, and the darkening where walls meet floor and ceiling
+  const aoMat = new T.MeshBasicMaterial({map: TX.ao, transparent: true, depthWrite: false, color: 0x000000});
+  for (const s of [[RW, 0, Z0 + 0.012, 0], [RW, 0, Z1 - 0.012, Math.PI], [RD, X0 + 0.012, 0, Math.PI / 2], [RD, X1 - 0.012, 0, -Math.PI / 2]]) {
+    const sk = box(s[0], 0.12, 0.018, gloss, s[1], 0.06, s[2], room, false); sk.rotation.y = s[3];
+    const a = new T.Mesh(new T.PlaneGeometry(s[0], 0.42), aoMat); a.position.set(s[1], 0.33, s[2]); a.rotation.y = s[3]; a.translateZ(0.011); room.add(a);
+    const c = new T.Mesh(new T.PlaneGeometry(s[0], 0.3), aoMat); c.position.set(s[1], RH - 0.15, s[2]); c.rotation.set(0, s[3], Math.PI); c.translateZ(0.003); room.add(c);
+  }
+
+  /* --- window: white uPVC, dusk over terraced rooftops, radiator below, curtains --- */
+  const wz = -WIN.c;   // the left wall's local x runs along world -z
+  const reveal = std(0xede8dd, 0.85);
+  for (const yy of [WIN.y0, WIN.y1]) box(0.14, 0.02, WIN.w, reveal, X0 - 0.07, yy, wz, room, false);
+  for (const zz of [wz - WIN.w / 2, wz + WIN.w / 2]) box(0.14, WIN.y1 - WIN.y0, 0.02, reveal, X0 - 0.07, (WIN.y0 + WIN.y1) / 2, zz, room, false);
+  const upvc = std(0xf4f2ec, 0.38);
+  const fx = X0 - 0.11, fh = WIN.y1 - WIN.y0, fy = (WIN.y0 + WIN.y1) / 2;
+  box(0.07, 0.06, WIN.w, upvc, fx, WIN.y0 + 0.03, wz, room); box(0.07, 0.06, WIN.w, upvc, fx, WIN.y1 - 0.03, wz, room);
+  box(0.07, fh, 0.06, upvc, fx, fy, wz - WIN.w / 2 + 0.03, room); box(0.07, fh, 0.06, upvc, fx, fy, wz + WIN.w / 2 - 0.03, room);
+  box(0.07, fh, 0.07, upvc, fx, fy, wz, room);
+  box(0.07, 0.05, WIN.w, upvc, fx, WIN.y0 + 0.62, wz, room);
+  for (const zz of [wz - 0.27, wz + 0.27]) { box(0.02, 0.012, 0.012, chrome, fx + 0.045, WIN.y0 + 0.5, zz + 0.05, room, false); box(0.01, 0.07, 0.014, chrome, fx + 0.05, WIN.y0 + 0.47, zz + 0.05, room, false); }
+  const pane = phys({color: 0xffffff, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.12, ior: 1.5, envMapIntensity: 0.6, depthWrite: false});
+  const pg = mesh(new T.PlaneGeometry(WIN.w - 0.08, fh - 0.08), pane, fx - 0.012, fy, wz, room, false); pg.rotation.y = Math.PI / 2;
+  box(0.2, 0.025, WIN.w + 0.16, gloss, X0 + 0.04, WIN.y0 - 0.012, wz, room);
+  const dusk = toTex(textCanvas(2048, 1024, (g, w, h) => {
+    const l = g.createLinearGradient(0, 0, 0, h); l.addColorStop(0, '#0d1633'); l.addColorStop(0.38, '#2c2f5a'); l.addColorStop(0.6, '#7d5476'); l.addColorStop(0.74, '#d98a62'); l.addColorStop(0.82, '#f2b779'); l.addColorStop(1, '#f6cb92');
+    g.fillStyle = l; g.fillRect(0, 0, w, h);
+    const r = rng(31); g.fillStyle = 'rgba(255,255,255,.75)'; for (let i = 0; i < 90; i++) g.fillRect(r() * w, r() * h * 0.33, 2, 2);
+    g.fillStyle = 'rgba(255,240,220,.18)'; for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(r() * w, h * (0.45 + r() * 0.12), 160 + r() * 200, 12 + r() * 10, 0, 0, Math.PI * 2); g.fill(); }
+    // terraced rooftops with chimney stacks, pots and aerials
+    g.fillStyle = '#16131d'; let x = -40; const base = h * 0.78;
+    while (x < w + 40) {
+      const hw2 = 150 + r() * 40, roofH = 70 + r() * 30; g.beginPath(); g.moveTo(x, h); g.lineTo(x, base); g.lineTo(x + hw2 * 0.5, base - roofH); g.lineTo(x + hw2, base); g.lineTo(x + hw2, h); g.fill();
+      const cxx = x + hw2 * (0.25 + r() * 0.5), cw = 26 + r() * 12, ch = 52 + r() * 24, cyy = base - roofH * 0.62;
+      g.fillRect(cxx, cyy - ch, cw, ch + roofH); for (let k = 0; k < 2 + (r() * 2 | 0); k++) g.fillRect(cxx + 3 + k * 9, cyy - ch - 12, 6, 12);
+      if (r() > 0.4) { g.fillRect(cxx + cw * 0.5, cyy - ch - 60, 2, 50); for (let k = 0; k < 4; k++) g.fillRect(cxx + cw * 0.5 - 18 + k * 3, cyy - ch - 56 + k * 7, 36 - k * 6, 2); }
+      for (let k = 0; k < 2; k++) if (r() > 0.55) { g.fillStyle = '#f4c46a'; g.fillRect(x + 24 + k * 64, base + 40 + r() * 30, 26, 34); g.fillStyle = '#16131d'; }
+      x += hw2;
+    }
+    const sl = g.createRadialGradient(w * 0.7, h * 0.86, 4, w * 0.7, h * 0.86, 80); sl.addColorStop(0, 'rgba(255,190,110,.9)'); sl.addColorStop(1, 'rgba(255,190,110,0)'); g.fillStyle = sl; g.fillRect(w * 0.7 - 80, h * 0.86 - 80, 160, 160);
+  }), true, 1, 1);
+  const outside = new T.Mesh(new T.PlaneGeometry(9, 4.5), new T.MeshBasicMaterial({map: dusk})); outside.position.set(X0 - 4.5, 1.7, wz); outside.rotation.y = Math.PI / 2; room.add(outside);
+  // radiator
+  const rad = new T.Group(); rad.position.set(X0 + 0.07, 0.42, wz); rad.rotation.y = Math.PI / 2; room.add(rad);
+  rbox(1.0, 0.5, 0.05, 0.006, std(0xf2f0ea, 0.42, 0, {normalMap: TX.radN, normalScale: V2(1.0)}), 0, 0, 0, rad); rbox(1.0, 0.05, 0.08, 0.008, std(0xf2f0ea, 0.45), 0, 0.27, -0.005, rad);
+  for (const s of [-1, 1]) { cyl(0.012, 0.012, 0.32, chrome, s * 0.53, -0.35, 0, rad, 12); cyl(0.018, 0.018, 0.06, chrome, s * 0.53, -0.2, 0, rad, 16); }
+  // curtains on a pole
+  const pole = cyl(0.014, 0.014, WIN.w + 0.7, std(0x3b2f26, 0.5), X0 + 0.1, WIN.y1 + 0.13, wz, room, 16); pole.rotation.x = Math.PI / 2;
+  const curtainMat = std(0x284a4f, 0.92, 0, {normalMap: TX.fabricN, normalScale: V2(0.6), side: T.DoubleSide});
+  for (const s of [-1, 1]) {
+    const cg = new T.PlaneGeometry(0.42, WIN.y1 + 0.12, 48, 1), cp = cg.attributes.position;
+    for (let i = 0; i < cp.count; i++) { const u = cp.getX(i); cp.setZ(i, Math.sin(u * 46) * 0.022 + Math.sin(u * 17) * 0.01); }
+    cg.computeVertexNormals();
+    const c = mesh(cg, curtainMat, X0 + 0.13, (WIN.y1 + 0.12) / 2, wz + s * (WIN.w / 2 + 0.17), room); c.rotation.y = Math.PI / 2;
+  }
+
+  /* --- black-ash TV cabinet with a glass door, VCR and games --- */
+  const stand = new T.Group(); stand.position.set(-0.03, 0, Z0 + 0.255); room.add(stand);
+  const SW = 1.3, SD = 0.5, SH = 0.46;
+  box(SW, 0.025, SD, ash, 0, SH - 0.0125, 0, stand);
+  for (const s of [-1, 1]) box(0.025, SH - 0.03, SD - 0.01, ash, s * (SW / 2 - 0.0125), (SH - 0.03) / 2 + 0.03, 0, stand);
+  box(SW - 0.05, 0.02, SD - 0.02, ash, 0, 0.05, 0, stand); box(SW - 0.05, 0.018, SD - 0.04, ash, 0, 0.24, -0.01, stand);
+  box(SW, 0.03, SD - 0.06, std(0x101012, 0.8), 0, 0.015, -0.02, stand);
+  box(SW - 0.04, SH - 0.06, 0.01, ash, 0, SH / 2, -SD / 2 + 0.01, stand);
+  const tint = phys({color: 0x10131a, roughness: 0.04, transparent: true, opacity: 0.32, ior: 1.5, clearcoat: 1, envMapIntensity: 1.2, depthWrite: false});
+  const door = mesh(new T.PlaneGeometry(SW / 2 - 0.04, 0.37), tint, -SW / 4, 0.25, SD / 2 + 0.002, stand, false); door.renderOrder = 3;
+  box(0.012, 0.06, 0.012, chrome, -0.03, 0.26, SD / 2 + 0.01, stand, false);
+  const vcr = new T.Group(); vcr.position.set(-0.33, 0.06, -0.02); stand.add(vcr);
+  rbox(0.38, 0.085, 0.29, 0.006, std(0x16171a, 0.55), 0, 0.0425, 0, vcr);
+  rbox(0.15, 0.03, 0.004, 0.003, std(0x0a0a0b, 0.6), -0.05, 0.05, 0.146, vcr, false);
+  const vfd = makeCanvas(128, 48); const vfdTex = toTex(vfd, true, 1, 1); R.vfd = {canvas: vfd, tex: vfdTex, on: true};
+  mesh(new T.PlaneGeometry(0.06, 0.022), new T.MeshBasicMaterial({map: vfdTex}), 0.11, 0.05, 0.1462, vcr, false);
+  for (let i = 0; i < 5; i++) rbox(0.014, 0.008, 0.004, 0.002, std(0x2c2e32, 0.5), 0.07 + i * 0.019, 0.022, 0.146, vcr, false);
+  const titles = ['TURBO HORIZON', 'STAR ROVER 2', 'NIGHT LEAGUE', 'COASTLINE GP', 'IRON VALLEY'], spines = ['#1d3f8f', '#8a1f24', '#202226', '#c7a43a', '#2d6a4a'];
+  titles.forEach((t, i) => {
+    const sp = toTex(textCanvas(64, 512, (g, w, h) => { g.fillStyle = spines[i]; g.fillRect(0, 0, w, h); g.fillStyle = '#f1ede2'; g.fillRect(0, 0, w, 60); g.font = '600 26px Arial'; g.save(); g.translate(42, 100); g.rotate(Math.PI / 2); g.fillStyle = '#f1ede2'; g.fillText(t, 0, 0); g.restore(); }), true, 1, 1);
+    rbox(0.014, 0.165, 0.135, 0.002, std(0xffffff, 0.45, 0, {map: sp}), 0.22 + i * 0.016, 0.06 + 0.0825, -0.06, stand);
+  });
+  for (let i = 0; i < 6; i++) rbox(0.024, 0.17, 0.105, 0.003, std(0x161618, 0.5), 0.35 + i * 0.026, 0.249 + 0.085, -0.06, stand);
+  R.standTop = new T.Vector3(stand.position.x, SH, stand.position.z); R.standFront = stand.position.z + SD / 2;
+  blob(SW + 0.2, SD + 0.2, stand.position.x, 0, stand.position.z, room, 0.9);
+
+  /* --- console beside the set, pad and lead on the floor --- */
+  const con = buildConsole(); con.position.set(0.44, SH, Z0 + 0.36); con.rotation.y = -0.08; room.add(con); R.console = con;
+  blob(0.36, 0.3, 0.44, SH, Z0 + 0.36, room, 0.7);
+  const pad = buildPad(); seat.add(pad); R.pad = pad;
+  R.leadMat = std(0x101113, 0.6);
+
+  /* --- pine chest of drawers with a lava lamp --- */
+  const chest = new T.Group(); chest.position.set(-1.33, 0, Z0 + 0.235); room.add(chest);
+  rbox(0.8, 0.78, 0.45, 0.01, pine, 0, 0.39, 0, chest);
+  for (let i = 0; i < 3; i++) { rbox(0.74, 0.21, 0.02, 0.006, pine, 0, 0.14 + i * 0.235, 0.226, chest); for (const s of [-1, 1]) { const k = cyl(0.016, 0.016, 0.02, pine, s * 0.2, 0.14 + i * 0.235, 0.242, chest, 16); k.rotation.x = Math.PI / 2; } }
+  blob(1.0, 0.65, chest.position.x, 0, chest.position.z, room, 0.85);
+  const lava = new T.Group(); lava.position.set(-1.5, 0.78, Z0 + 0.22); room.add(lava);
+  cyl(0.05, 0.075, 0.12, chrome, 0, 0.06, 0, lava, 28);
+  const lavaGlass = new T.Mesh(new T.CylinderGeometry(0.036, 0.058, 0.27, 28), phys({color: 0xff4f9f, emissive: 0xff3d8e, emissiveIntensity: 1.3, roughness: 0.15, transparent: true, opacity: 0.9, clearcoat: 1})); lavaGlass.position.y = 0.255; lava.add(lavaGlass);
+  cyl(0.012, 0.037, 0.08, chrome, 0, 0.43, 0, lava, 28);
+  const lavaLight = new T.PointLight(0xff5aa6, 0.18, 1.6, 2); lavaLight.position.set(0, 0.26, 0.1); lava.add(lavaLight);
+  for (let i = 0; i < 4; i++) { const mg = box(0.21, 0.004, 0.28, std([0xd8d2c4, 0x2c4f8a, 0xb83a2e, 0x1f1f22][i], 0.6), -1.18, 0.782 + i * 0.0042, Z0 + 0.24, room, false); mg.rotation.y = (i - 1.5) * 0.06; }
+
+  /* --- pine bookcase: tapes, CDs, books, a midi hi-fi --- */
+  const bc = new T.Group(); bc.position.set(1.32, 0, Z0 + 0.155); room.add(bc);
+  const BW = 0.8, BH = 1.8, BD = 0.3;
+  for (const s of [-1, 1]) box(0.022, BH, BD, pine, s * (BW / 2 - 0.011), BH / 2, 0, bc);
+  for (let i = 0; i < 5; i++) box(BW - 0.044, 0.022, BD - 0.01, pine, 0, 0.06 + i * 0.425, 0, bc);
+  box(BW, 0.022, BD, pine, 0, BH, 0, bc); box(BW - 0.02, BH - 0.02, 0.008, std(0xa98055, 0.7), 0, BH / 2, -BD / 2 + 0.004, bc);
+  const r2 = rng(41), bookCols = [0x6b2a2a, 0x2f4a6b, 0x3e5a3b, 0xc8bea6, 0x1e1f22, 0x7a5a2e, 0x55405f, 0x8f8a7c];
+  let bx = -BW / 2 + 0.03; while (bx < BW / 2 - 0.05) { const w = 0.024 + r2() * 0.03, h = 0.2 + r2() * 0.1; box(w, h, 0.17 + r2() * 0.05, std(bookCols[(r2() * bookCols.length) | 0], 0.8), bx + w / 2, 0.071 + h / 2, 0.02, bc); bx += w + 0.003; }
+  const vhsLab = toTex(textCanvas(512, 64, (g, w, h) => { g.fillStyle = '#121214'; g.fillRect(0, 0, w, h); for (let i = 0; i < 16; i++) { g.fillStyle = '#ece6d6'; g.fillRect(i * 32 + 4, 10, 24, 44); g.fillStyle = '#5a5650'; g.fillRect(i * 32 + 8, 18, 16, 3); g.fillRect(i * 32 + 8, 26, 12, 3); } }), true, 1, 1);
+  box(BW - 0.08, 0.19, 0.105, std(0xffffff, 0.55, 0, {map: vhsLab}), 0, 0.496 + 0.095, 0.05, bc);
+  bx = -BW / 2 + 0.04; while (bx < BW / 2 - 0.04) { const c = [0x1d3f8f, 0x8a1f24, 0xe0dbcf, 0x202226, 0xc7a43a, 0x2d6a4a][(r2() * 6) | 0]; box(0.0105, 0.125, 0.142, std(c, 0.35), bx, 0.921 + 0.0625, 0.03, bc); bx += 0.0108; }
+  const hifi = new T.Group(); hifi.position.set(0, 1.346, 0.0); bc.add(hifi);
+  rbox(0.29, 0.1, 0.25, 0.006, std(0x9da2a8, 0.35, 0.6), 0, 0.05, 0, hifi); rbox(0.29, 0.09, 0.25, 0.006, std(0x2a2c30, 0.45), 0, 0.15, 0, hifi);
+  mesh(new T.PlaneGeometry(0.12, 0.03), new T.MeshStandardMaterial({color: 0x08221f, emissive: 0x3fd6c3, emissiveIntensity: 0.9}), 0, 0.155, 0.1262, hifi, false);
+  for (const s of [-1, 1]) { const k = cyl(0.016, 0.016, 0.01, chrome, s * 0.1, 0.05, 0.128, hifi, 20); k.rotation.x = Math.PI / 2; }
+  for (const s of [-1, 1]) { rbox(0.14, 0.26, 0.2, 0.006, std(0x2a2c30, 0.5), s * 0.29, 0.13 + 1.338, 0.0, bc); const cone = cyl(0.045, 0.045, 0.004, std(0x0d0d0e, 0.9), s * 0.29, 1.43, 0.101, bc, 24); cone.rotation.x = Math.PI / 2; }
+  blob(1.0, 0.5, bc.position.x, 0, bc.position.z, room, 0.85);
+
+  /* --- single bed along the right wall --- */
+  const bed = new T.Group(); bed.position.set(X1 - 0.5, 0, 0.72); room.add(bed);
+  box(0.95, 0.22, 2.0, pine, 0, 0.17, 0, bed); box(0.95, 0.62, 0.04, pine, 0, 0.42, 0.98, bed);
+  rbox(0.9, 0.16, 1.94, 0.04, std(0xe9e4d8, 0.9), 0, 0.36, 0, bed);
+  const duvetTex = toTex(textCanvas(256, 256, (g, w, h) => { g.fillStyle = '#25385e'; g.fillRect(0, 0, w, h); g.fillStyle = 'rgba(232,226,210,.55)'; for (let x = 0; x < w; x += 32) g.fillRect(x, 0, 3, h); g.fillStyle = 'rgba(200,120,70,.5)'; for (let x = 14; x < w; x += 64) g.fillRect(x, 0, 2, h); }), true, 3, 3);
+  rbox(0.94, 0.12, 1.55, 0.05, std(0xffffff, 0.92, 0, {map: duvetTex, normalMap: TX.fabricN, normalScale: V2(0.5)}), 0, 0.48, -0.2, bed);
+  rbox(0.6, 0.12, 0.36, 0.05, std(0xf0ece2, 0.92, 0, {normalMap: TX.fabricN, normalScale: V2(0.4)}), 0, 0.5, 0.74, bed);
+  blob(1.2, 2.2, bed.position.x, 0, bed.position.z, room, 0.8);
+
+  /* --- door, light switch, socket and leads, calendar, posters, clock --- */
+  const door2 = new T.Group(); door2.position.set(-0.95, 0, Z1 - 0.02); door2.rotation.y = Math.PI; room.add(door2);
+  box(0.82, 1.98, 0.04, gloss, 0, 0.99, 0, door2);
+  for (const y of [0.55, 1.45]) box(0.6, 0.62, 0.006, std(0xeae6dc, 0.35), 0, y, 0.022, door2, false);
+  for (const s of [-1, 1]) box(0.07, 2.05, 0.02, gloss, s * 0.445, 1.025, 0.01, door2); box(1.0, 0.07, 0.02, gloss, 0, 2.02, 0.01, door2);
+  box(0.11, 0.016, 0.03, brass, 0.29, 1.0, 0.045, door2, false); const rose = cyl(0.03, 0.03, 0.006, brass, 0.33, 1.0, 0.024, door2, 20); rose.rotation.x = Math.PI / 2;
+  const sw = new T.Group(); sw.position.set(-0.4, 1.2, Z1 - 0.005); sw.rotation.y = Math.PI; room.add(sw);
+  rbox(0.086, 0.086, 0.01, 0.004, gloss, 0, 0, 0, sw); rbox(0.022, 0.034, 0.008, 0.003, std(0xf7f5ef, 0.3), 0, 0, 0.008, sw);
+  const sock = new T.Group(); sock.position.set(0.8, 0.32, Z0 + 0.005); room.add(sock);
+  rbox(0.146, 0.086, 0.01, 0.004, gloss, 0, 0, 0, sock);
+  for (const s of [-1, 1]) { rbox(0.012, 0.02, 0.008, 0.002, std(0xf7f5ef, 0.3), s * 0.055, 0.012, 0.008, sock); rbox(0.042, 0.05, 0.03, 0.006, std(0x111214, 0.55), s * 0.025, -0.006, 0.02, sock); }
+  const leadA = new T.CatmullRomCurve3([new T.Vector3(0.775, 0.3, Z0 + 0.035), new T.Vector3(0.74, 0.08, Z0 + 0.05), new T.Vector3(0.62, 0.01, Z0 + 0.06), new T.Vector3(0.45, 0.01, Z0 + 0.04)]);
+  mesh(new T.TubeGeometry(leadA, 30, 0.0035, 8, false), std(0x0e0e10, 0.6), 0, 0, 0, room);
+  const leadB = new T.CatmullRomCurve3([new T.Vector3(0.825, 0.3, Z0 + 0.035), new T.Vector3(0.8, 0.1, Z0 + 0.06), new T.Vector3(0.72, 0.01, Z0 + 0.09), new T.Vector3(0.62, 0.01, Z0 + 0.16), new T.Vector3(0.6, 0.47, Z0 + 0.2)]);
+  mesh(new T.TubeGeometry(leadB, 30, 0.0032, 8, false), std(0x0e0e10, 0.6), 0, 0, 0, room);
+
+  function poster(w, h, draw, x, y, z, ry, frame) {
+    const t = toTex(textCanvas(Math.round(w * 900), Math.round(h * 900), draw), true, 1, 1);
+    const g = new T.Group(); g.position.set(x, y, z); g.rotation.y = ry; room.add(g);
+    if (frame) rbox(w + 0.04, h + 0.04, 0.02, 0.003, std(0x1c1c1e, 0.4), 0, 0, 0.01, g);
+    mesh(new T.PlaneGeometry(w, h), std(0xffffff, frame ? 0.25 : 0.7, 0, {map: t}), 0, 0, frame ? 0.0215 : 0.004, g, false);
+    return g;
+  }
+  poster(0.5, 0.7, (g, w, h) => {
+    const l = g.createLinearGradient(0, 0, 0, h); l.addColorStop(0, '#0f3a44'); l.addColorStop(1, '#060a10'); g.fillStyle = l; g.fillRect(0, 0, w, h);
+    const cx = w * 0.5, cy = h * 0.4; for (let y = -200; y <= 200; y += 9) for (let x = -200; x <= 200; x += 9) { const d = Math.hypot(x, y); if (d > 190) continue; const rr = 4.2 * (1 - d / 200) + 0.4; g.fillStyle = '#62d3c2'; g.beginPath(); g.arc(cx + x, cy + y, rr, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#f1ede2'; g.textAlign = 'center'; g.font = '700 74px "Arial Narrow", Arial, sans-serif'; g.fillText('SUBMERGE', cx, h * 0.73);
+    g.font = '600 26px Arial'; g.fillStyle = '#f0b46a'; g.fillText('UK TOUR  1998', cx, h * 0.79);
+    g.font = '18px Arial'; g.fillStyle = '#c9c4b8'; ['12 MAR  LEEDS  ·  14 MAR  GLASGOW', '17 MAR  BRISTOL  ·  20 MAR  LONDON'].forEach((s, i) => g.fillText(s, cx, h * 0.85 + i * 28));
+    g.strokeStyle = 'rgba(255,255,255,.15)'; g.lineWidth = 2; g.strokeRect(10, 10, w - 20, h - 20);
+  }, -1.33, 1.62, Z0 + 0.002, 0, false);
+  poster(0.46, 0.66, (g, w, h) => {
+    const l = g.createLinearGradient(0, 0, 0, h); l.addColorStop(0, '#0b0f1c'); l.addColorStop(0.55, '#2a1f3c'); l.addColorStop(0.8, '#a0435a'); l.addColorStop(1, '#100c14'); g.fillStyle = l; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#0a0a10'; const r = rng(12); for (let x = 0; x < w; x += 22) { const bh = 60 + r() * 150; g.fillRect(x, h * 0.72 - bh, 20, bh); g.fillStyle = '#f2c26b'; for (let k = 0; k < 6; k++) if (r() > 0.6) g.fillRect(x + 4, h * 0.72 - bh + 10 + k * 22, 4, 6); g.fillStyle = '#0a0a10'; }
+    for (let i = 0; i < 2; i++) { const yy = h * 0.8 + i * 10; const gl = g.createLinearGradient(0, 0, w, 0); gl.addColorStop(0, 'rgba(255,60,50,0)'); gl.addColorStop(0.5, 'rgba(255,60,50,.95)'); gl.addColorStop(1, 'rgba(255,60,50,0)'); g.fillStyle = gl; g.fillRect(0, yy, w, 4); }
+    g.fillStyle = '#f1ede2'; g.textAlign = 'center'; g.font = '600 56px Georgia, serif'; g.fillText('NIGHT DRIVE', w / 2, h * 0.16);
+    g.fillStyle = 'rgba(241,237,226,.55)'; for (let i = 0; i < 5; i++) g.fillRect(w * 0.14, h * 0.9 + i * 9, w * 0.72 * (i === 4 ? 0.5 : 1), 3);
+  }, X1 - 0.002, 1.55, 0.6, -Math.PI / 2, true);
+  poster(0.32, 0.46, (g, w, h) => {
+    g.fillStyle = '#f4f1e8'; g.fillRect(0, 0, w, h);
+    const l = g.createLinearGradient(0, 0, 0, h * 0.45); l.addColorStop(0, '#9fb7cf'); l.addColorStop(1, '#e8d9b4'); g.fillStyle = l; g.fillRect(14, 14, w - 28, h * 0.42);
+    g.fillStyle = '#56704a'; g.beginPath(); g.moveTo(14, h * 0.4); for (let x = 14; x <= w - 14; x += 10) g.lineTo(x, h * 0.32 - Math.sin(x * 0.03) * 18 - Math.sin(x * 0.011) * 22); g.lineTo(w - 14, h * 0.44); g.lineTo(14, h * 0.44); g.fill();
+    g.fillStyle = '#1d1d1d'; g.textAlign = 'center'; g.font = '700 30px Arial'; g.fillText('DECEMBER 1998', w / 2, h * 0.52);
+    ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((d, i) => { g.font = '600 18px Arial'; g.fillText(d, 36 + i * ((w - 72) / 6), h * 0.58); });
+    g.font = '18px Arial'; for (let dn = 1; dn <= 31; dn++) { const col = dn % 7, row = Math.floor(dn / 7); g.fillStyle = col >= 5 ? '#a33' : '#222'; g.fillText(String(dn), 36 + col * ((w - 72) / 6), h * 0.64 + row * 34); }   // 1 December 1998 was a Tuesday
+  }, 0.35, 1.5, Z1 - 0.002, Math.PI, false);
+  const clock = new T.Group(); clock.position.set(-0.12, 1.86, Z0 + 0.02); room.add(clock);
+  const face = makeCanvas(256, 256), faceTex = toTex(face, true, 1, 1); R.clock = {face, tex: faceTex};
+  mesh(new T.CircleGeometry(0.15, 48), std(0xffffff, 0.35, 0, {map: faceTex}), 0, 0, 0.012, clock, false);
+  mesh(new T.TorusGeometry(0.152, 0.012, 12, 48), std(0x2b2b2e, 0.4, 0.2), 0, 0, 0.012, clock);
+
+  /* --- pendant lamp --- */
+  const pend = new T.Group(); pend.position.set(0, RH, 0.05); room.add(pend);
+  cyl(0.003, 0.003, 0.5, std(0xf0ece2, 0.6), 0, -0.25, 0, pend, 8, false); cyl(0.05, 0.05, 0.02, gloss, 0, -0.01, 0, pend, 20, false);
+  const shade = new T.Mesh(new T.CylinderGeometry(0.2, 0.22, 0.24, 40, 1, true), std(0xe9dcc2, 0.95, 0, {side: T.DoubleSide, emissive: 0xffc98a, emissiveIntensity: 0.32, normalMap: TX.fabricN, normalScale: V2(0.3)})); shade.position.y = -0.62; pend.add(shade);
+  mesh(new T.SphereGeometry(0.03, 16, 12), new T.MeshBasicMaterial({color: 0xfff1d8}), 0, -0.64, 0, pend, false);
+
+  /* --- seat: a beanbag, placed by the sharpness rule --- */
+  const bag = new T.SphereGeometry(0.42, 40, 28), bp = bag.attributes.position, bn = valueNoise(51);
+  for (let i = 0; i < bp.count; i++) { const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i); const k = 1 + (bn(x * 9 + 20, z * 9 + 20, 256, 256) - 0.5) * 0.06; bp.setXYZ(i, x * k * 1.12, (y < 0 ? y * 0.55 : y * 0.62) * k, z * k * 1.04); }
+  bag.computeVertexNormals();
+  R.bean = mesh(bag, std(0x323d55, 0.95, 0, {normalMap: TX.fabricN, normalScale: V2(0.18)}), 0, 0.23, 0, seat);
+  blob(1.15, 1.05, 0, 0, 0, seat, 0.85);
+
+  /* --- lights: dusk through the window, a warm pendant, the tube's glow --- */
+  room.add(new T.HemisphereLight(0xe0d4bf, 0x3b3128, 0.22));
+  const sun = new T.DirectionalLight(0xffb98a, 1.25); sun.position.set(X0 - 3.2, 2.5, wz - 0.3); sun.target.position.set(0.4, 0.3, 0.2);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, {left: -2.4, right: 2.4, top: 2.4, bottom: -2.4, near: 0.5, far: 9}); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.015; sun.shadow.radius = 5;
+  room.add(sun); room.add(sun.target);
+  const lamp = new T.SpotLight(0xffd3a1, 9, 6, 1.15, 0.85, 1.6); lamp.position.set(0, RH - 0.62, 0.05); lamp.target.position.set(0, 0, 0.05);
+  lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.bias = -0.0006; lamp.shadow.radius = 6; room.add(lamp); room.add(lamp.target);
+  const upLight = new T.PointLight(0xffcf98, 2.2, 3.5, 2); upLight.position.set(0, RH - 0.45, 0.05); room.add(upLight);
+  R.glow = new T.PointLight(0x9ec4ff, 0.5, 2.2, 2); room.add(R.glow);
+}
+
+/* ================= layout, seat and the sharpness rule ================= */
+function tvScale() { return SIZES[state.size].w / BASE_W; }
+function pictureWorld(out) { return tvParts.pic.getWorldPosition(out); }
+function sharpDistance() { const w = SIZES[state.size].w; return Math.max(MIN_COMFORT, (w / 2) / Math.tan(T.MathUtils.degToRad(TARGET_DEG / 2))); }
+function evaluate(d) {
+  const w = SIZES[state.size].w, sw = RES[state.res][0];
+  const deg = T.MathUtils.radToDeg(2 * Math.atan(w / (2 * d)));
+  const headPx = deg * PPD, detail = Math.min(sw, headPx), textPx = SMALL_TEXT * detail / 1920;
+  const verdict = textPx >= 9 ? ['good', 'Small text legible'] : textPx >= 7.5 ? ['soft', 'Small text slightly soft'] : textPx >= 6 ? ['soft', 'Small text soft'] : ['bad', 'Small text unreadable'];
+  return {deg, headPx, detail, textPx, verdict, fits: deg <= 70, comfy: d >= MIN_COMFORT - 1e-6, streamLimited: sw < headPx, sw};
+}
+function layout() {
+  const s = tvScale(); tv.scale.setScalar(s);
+  if (state.mode === 'room') {
+    const halfW = tvParts.W * s / 2;
+    tv.position.set(0.27 - halfW, R.standTop.y, Math.max(R.standFront + 0.01, R.Z0 + 0.02 + tvParts.D * s));
+    tv.rotation.y = 0; tv.updateMatrixWorld(true);
+    const pc = pictureWorld(new T.Vector3());
+    seat.position.set(pc.x, 0, pc.z + state.dist + 0.22);
+    R.pad.position.set(0.26, 0, -0.44); R.pad.rotation.set(0, -0.55, 0);
+    updateLead();
+    R.glow.position.set(pc.x, pc.y, pc.z + 0.3);
+  } else {
+    tv.position.set(0, 0, 0); tv.rotation.y = 0; tv.updateMatrixWorld(true);
+  }
+}
+let leadMesh = null;
+function updateLead() {
+  if (leadMesh) { leadMesh.geometry.dispose(); room.remove(leadMesh); }
+  room.updateMatrixWorld(true);
+  const a = R.console.localToWorld(R.console.userData.port.clone());
+  const b = R.pad.localToWorld(R.pad.userData.cable.clone());
+  const curve = new T.CatmullRomCurve3([a, new T.Vector3(a.x, a.y - 0.05, a.z + 0.05), new T.Vector3(a.x - 0.01, 0.15, R.standFront + 0.03),
+    new T.Vector3(a.x - 0.02, 0.012, R.standFront + 0.16), new T.Vector3((a.x + b.x) / 2 + 0.1, 0.012, (R.standFront + b.z) / 2 + 0.05), new T.Vector3(b.x + 0.04, 0.012, b.z - 0.1), b]);
+  leadMesh = mesh(new T.TubeGeometry(curve, 90, 0.0028, 8, false), R.leadMat, 0, 0, 0, room);
+}
+
+/* ================= environment light for the room (two bounces from a cube capture) ================= */
+const cubeRT = new T.WebGLCubeRenderTarget(256, {type: T.HalfFloatType});
+const cubeCam = new T.CubeCamera(0.05, 30, cubeRT);
+let roomRT = null, roomEnv = null;
+function captureRoom() {
+  studio.visible = false; room.visible = true;
+  const pc = pictureWorld(new T.Vector3()); cubeCam.position.set(pc.x, pc.y, pc.z + state.dist * 0.8); cubeCam.updateMatrixWorld(true);
+  scene.environment = null; tvParts.glass.visible = false;
+  for (let i = 0; i < 2; i++) {
+    cubeCam.update(renderer, scene);
+    const next = pmrem.fromCubemap(cubeRT.texture);
+    if (roomRT) roomRT.dispose();
+    roomRT = next; roomEnv = next.texture; scene.environment = roomEnv;
+  }
+  tvParts.glass.visible = true;
+}
+
+/* ================= camera: orbit for inspecting, eye for sitting ================= */
+const cam = {kind: 'orbit', theta: 0.6, phi: 1.3, r: 1.6, tt: 0.6, tp: 1.3, tr: 1.6, target: new T.Vector3(), rMin: 0.6, rMax: 3, pMin: 0.25, pMax: 1.62, thMin: -Infinity, thMax: Infinity,
+  eye: new T.Vector3(), look: new T.Vector3(), yaw: 0, pitch: 0, ty: 0, tpi: 0};
+function clampCam() {
+  cam.tp = Math.min(cam.pMax, Math.max(cam.pMin, cam.tp)); cam.tr = Math.min(cam.rMax, Math.max(cam.rMin, cam.tr));
+  cam.tt = Math.min(cam.thMax, Math.max(cam.thMin, cam.tt));
+  cam.ty = Math.max(-1.3, Math.min(1.3, cam.ty)); cam.tpi = Math.max(-0.8, Math.min(0.7, cam.tpi));
+}
+function setView(v, instant) {
+  state.view = v; const s = tvScale();
+  const pc = pictureWorld(new T.Vector3());
+  if (v === 'eye' || v === 'seat') {
+    cam.kind = 'eye'; cam.look.copy(pc); cam.eye.set(pc.x, pc.y + (state.mode === 'room' ? 0.03 : 0), pc.z + state.dist); cam.ty = 0; cam.tpi = 0;
+  } else {
+    cam.kind = 'orbit'; cam.thMin = -Infinity; cam.thMax = Infinity;
+    if (state.mode === 'tv') {
+      cam.target.set(0, tvParts.H * s * 0.5, -tvParts.D * s * 0.42); cam.rMin = 0.55 * s; cam.rMax = 3.2; cam.pMin = 0.25; cam.pMax = 1.62;
+      const presets = {three: [0.62, 1.34, 1.75], front: [0, 1.5, 1.6], side: [Math.PI / 2, 1.42, 1.7], back: [Math.PI - 0.5, 1.28, 1.75]};
+      const p = presets[v] || presets.three; cam.tt = p[0]; cam.tp = p[1]; cam.tr = p[2] * s;
+    } else {
+      cam.rMin = 0.5; cam.pMin = 0.75; cam.pMax = 1.56;
+      if (v === 'close') { cam.target.set(pc.x + 0.12, pc.y - 0.08, pc.z - 0.15); cam.tt = 0.42; cam.tp = 1.42; cam.tr = 1.05; cam.rMax = 1.6; cam.thMin = -0.9; cam.thMax = 0.9; }
+      else { cam.target.set(pc.x + 0.15, 0.62, R.Z0 + 0.5); cam.tt = 0.42; cam.tp = 1.17; cam.tr = 2.45; cam.rMax = 2.6; cam.thMin = -0.7; cam.thMax = 0.62; }
+    }
+  }
+  clampCam();
+  if (instant || reduceMotion) { cam.theta = cam.tt; cam.phi = cam.tp; cam.r = cam.tr; cam.yaw = cam.ty; cam.pitch = cam.tpi; }
+  renderViews();
+}
+const pointers = new Map(); let pinch = 0;
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, {x: e.clientX, y: e.clientY}); if (pointers.size === 2) { const p = [...pointers.values()]; pinch = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); } });
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size === 1) {
+    if (cam.kind === 'orbit') { cam.tt -= dx * 0.0075; cam.tp -= dy * 0.006; }
+    else { cam.ty -= dx * 0.004; cam.tpi -= dy * 0.004; }
+  } else if (pointers.size === 2 && cam.kind === 'orbit') {
+    const q = [...pointers.values()], d = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); if (pinch > 0) cam.tr *= pinch / d; pinch = d;
+  }
+  clampCam();
+});
+const endPointer = e => { pointers.delete(e.pointerId); pinch = 0; };
+canvas.addEventListener('pointerup', endPointer); canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', e => { if (cam.kind !== 'orbit') return; e.preventDefault(); cam.tr *= Math.exp(e.deltaY * 0.0011); clampCam(); }, {passive: false});
+canvas.addEventListener('keydown', e => {
+  const k = e.key, o = cam.kind === 'orbit';
+  if (k === 'ArrowLeft') { if (o) cam.tt += 0.15; else cam.ty += 0.1; }
+  else if (k === 'ArrowRight') { if (o) cam.tt -= 0.15; else cam.ty -= 0.1; }
+  else if (k === 'ArrowUp') { if (o) cam.tp -= 0.1; else cam.tpi += 0.08; }
+  else if (k === 'ArrowDown') { if (o) cam.tp += 0.1; else cam.tpi -= 0.08; }
+  else return;
+  clampCam(); e.preventDefault();
+});
+
+/* ================= interface ================= */
+const $ = id => document.getElementById(id);
+const VIEWS = {tv: [['eye', 'Your eye'], ['front', 'Front'], ['side', 'Side'], ['back', 'Back'], ['spin', 'Turntable']], room: [['seat', 'Seat'], ['overview', 'Overview'], ['close', 'Close-up']]};
+function renderViews() {
+  const holder = $('views'); holder.innerHTML = '';
+  for (const [id, label] of VIEWS[state.mode]) {
+    const b = document.createElement('button'); b.textContent = label; b.id = 'v-' + id;
+    b.setAttribute('aria-pressed', String(id === 'spin' ? state.spin : state.view === id));
+    b.onclick = () => { if (id === 'spin') { state.spin = !state.spin; if (state.spin && cam.kind !== 'orbit') setView('three'); renderViews(); } else setView(id); };
+    holder.appendChild(b);
+  }
+}
+const fmt = n => { const r = Math.round(n / 10) * 10; return r.toLocaleString('en-GB'); };
+function updateReadout() {
+  const e = evaluate(state.dist);
+  $('distOut').textContent = state.dist.toFixed(2) + ' m';
+  $('dist').value = state.dist.toFixed(2);
+  const chip = $('verdict'); chip.className = 'chip ' + e.verdict[0]; chip.textContent = e.verdict[1];
+  $('nums').textContent = `${state.dist.toFixed(2)} m from the glass · picture fills ${Math.round(e.deg)}° · about ${fmt(e.detail)} of ${e.sw.toLocaleString('en-GB')} pixels across reach your eye`;
+  const notes = [`Text drawn ${SMALL_TEXT} px high on your PC shows about ${e.textPx.toFixed(1)} headset pixels high from here.`];
+  if (!e.fits) notes.push('The picture is wider than about 70°, so you would turn your head to read the corners.');
+  if (!e.comfy) notes.push(`That is closer than Meta's ${MIN_COMFORT} m minimum for things you look at for a long time.`);
+  if (e.streamLimited) notes.push('The stream is now the limit, not the headset: a higher stream resolution would add detail.');
+  $('note').textContent = notes.join(' ');
+  if (state.check) drawCheck(e);
+}
+// text check: the HUD at the stream's resolution, then reduced to what the headset resolves from this seat
+const hudSrc = makeCanvas(10, 10), tmpC = makeCanvas(10, 10);
+function drawCheck(e) {
+  const [sw, sh] = RES[state.res], s = sh / 1080, W = Math.round(640 * s), H = Math.round(280 * s);
+  hudSrc.width = W; hudSrc.height = H; const g = hudSrc.getContext('2d');
+  const l = g.createLinearGradient(0, 0, W, H); l.addColorStop(0, '#2a2140'); l.addColorStop(1, '#141019'); g.fillStyle = l; g.fillRect(0, 0, W, H);
+  hud(g, s, true);
+  const show = (cv, src) => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3), cssW = cv.clientWidth || 300;
+    cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssW * dpr * 280 / 640);
+    const c = cv.getContext('2d'); c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; c.drawImage(src, 0, 0, cv.width, cv.height);
+  };
+  show($('cSrc'), hudSrc);
+  const k = Math.min(1, e.headPx / sw);
+  let cur = hudSrc, cw = W, ch = H; const tw = Math.max(8, Math.round(W * k)), th = Math.max(4, Math.round(H * k));
+  while (cw / 2 > tw) { const n = makeCanvas(Math.round(cw / 2), Math.round(ch / 2)); const nc = n.getContext('2d'); nc.imageSmoothingQuality = 'high'; nc.drawImage(cur, 0, 0, n.width, n.height); cur = n; cw = n.width; ch = n.height; }
+  tmpC.width = tw; tmpC.height = th; const tc = tmpC.getContext('2d'); tc.imageSmoothingEnabled = true; tc.imageSmoothingQuality = 'high'; tc.drawImage(cur, 0, 0, tw, th);
+  show($('cSim'), tmpC);
+  $('simCap').textContent = `In the headset from ${state.dist.toFixed(2)} m (approximate)`;
+}
+function setMode(m, instant) {
+  state.mode = m; const isRoom = m === 'room';
+  room.visible = isRoom; studio.visible = !isRoom;
+  $('modeTv').setAttribute('aria-pressed', String(!isRoom)); $('modeRoom').setAttribute('aria-pressed', String(isRoom));
+  state.spin = false;
+  layout();
+  if (isRoom) { if (!roomEnv) captureRoom(); scene.environment = roomEnv; glassUniforms.envMap.value = cubeRT.texture; glassUniforms.strength.value = 1.0; renderer.toneMappingExposure = 1.25; }
+  else { scene.environment = studioEnv; glassUniforms.envMap.value = studioCubeRT.texture; glassUniforms.strength.value = 0.8; renderer.toneMappingExposure = 1.0; }
+  $('blurb').textContent = isRoom
+    ? 'The room with the set and a games console. Your seat is placed so small text stays readable.'
+    : 'The set on its own, as it would sit in your real room in passthrough. Drag to see it from every side.';
+  setView(isRoom ? 'overview' : 'three', instant);
+  updateReadout();
+}
+$('modeTv').onclick = () => setMode('tv');
+$('modeRoom').onclick = () => setMode('room');
+$('dist').addEventListener('input', e => {
+  state.dist = parseFloat(e.target.value); layout();
+  setView(state.mode === 'room' ? 'seat' : 'eye');
+  updateReadout();
+});
+$('snap').onclick = () => { state.dist = Math.round(sharpDistance() * 100) / 100; layout(); setView(state.mode === 'room' ? 'seat' : 'eye'); updateReadout(); };
+$('check').onclick = () => { state.check = !state.check; $('check').setAttribute('aria-pressed', String(state.check)); $('checkPanel').hidden = !state.check; document.body.classList.toggle('checking', state.check); updateReadout(); fitHud(); };
+$('size').onchange = e => { state.size = parseInt(e.target.value, 10); state.dist = Math.round(sharpDistance() * 100) / 100; layout(); if (state.mode === 'room') captureRoom(); setView(state.view); updateReadout(); };
+$('res').onchange = e => { state.res = parseInt(e.target.value, 10); updateReadout(); };
+$('crt').onclick = () => { state.crt = !state.crt; $('crt').setAttribute('aria-pressed', String(state.crt)); crtUniforms.uCrt.value = state.crt ? 1 : 0; };
+
+function fitHud() {
+  const avail = window.innerHeight - $('bottom').offsetHeight - (window.innerWidth <= 600 ? $('info').offsetHeight + 8 : 0) - 34;
+  $('checkPanel').style.maxHeight = Math.max(140, avail) + 'px';
+}
+window.addEventListener('resize', fitHud);
+
+/* ================= frame loop ================= */
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, pr = renderer.getPixelRatio();
+  if (canvas.width !== Math.floor(w * pr) || canvas.height !== Math.floor(h * pr)) renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  if (cam.kind === 'eye') { let v = 2 * Math.atan(Math.tan(T.MathUtils.degToRad(76) / 2) / camera.aspect); v = Math.min(v, T.MathUtils.degToRad(105)); camera.fov = T.MathUtils.radToDeg(v); }
+  else camera.fov = camera.aspect < 1 ? 60 : 42;
+  camera.updateProjectionMatrix();
+}
+function drawClock(d) {
+  const g = R.clock.face.getContext('2d'), c = 128;
+  g.fillStyle = '#f3efe4'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#1e1e1e';
+  for (let i = 0; i < 60; i++) { const a = i * Math.PI / 30, big = i % 5 === 0; g.save(); g.translate(c, c); g.rotate(a); g.fillRect(-(big ? 3 : 1), -118, big ? 6 : 2, big ? 18 : 8); g.restore(); }
+  const hand = (a, len, w) => { g.save(); g.translate(c, c); g.rotate(a); g.fillRect(-w / 2, -len, w, len + 12); g.restore(); };
+  const h = d.getHours() % 12, m = d.getMinutes(), s = d.getSeconds();
+  hand((h + m / 60) * Math.PI / 6, 62, 8); hand((m + s / 60) * Math.PI / 30, 92, 5); g.fillStyle = '#b3312a'; hand(s * Math.PI / 30, 100, 2);
+  g.beginPath(); g.arc(c, c, 6, 0, Math.PI * 2); g.fill();
+  R.clock.tex.needsUpdate = true;
+}
+function drawVfd(on) {
+  const g = R.vfd.canvas.getContext('2d'); g.fillStyle = '#04100d'; g.fillRect(0, 0, 128, 48);
+  if (on) { g.fillStyle = '#5ff2c8'; g.font = '700 30px "Courier New", monospace'; g.textAlign = 'center'; g.fillText('12:00', 64, 35); }
+  R.vfd.tex.needsUpdate = true;
+}
+let last = 0, gameClock = 0, slowClock = -10;
+function frame(ms) {
+  const t = ms / 1000, dt = Math.min(0.05, t - last); last = t; resize();
+  if (state.spin && !reduceMotion && pointers.size === 0 && cam.kind === 'orbit') cam.tt += dt * 0.32;
+  const k = reduceMotion ? 1 : 1 - Math.pow(0.002, dt);
+  if (cam.kind === 'orbit') {
+    cam.theta += (cam.tt - cam.theta) * k; cam.phi += (cam.tp - cam.phi) * k; cam.r += (cam.tr - cam.r) * k;
+    const sp = Math.sin(cam.phi);
+    camera.position.set(cam.target.x + cam.r * sp * Math.sin(cam.theta), cam.target.y + cam.r * Math.cos(cam.phi), cam.target.z + cam.r * sp * Math.cos(cam.theta));
+    camera.lookAt(cam.target);
+  } else {
+    cam.yaw += (cam.ty - cam.yaw) * k; cam.pitch += (cam.tpi - cam.pitch) * k;
+    camera.position.copy(cam.eye);
+    const dir = cam.look.clone().sub(cam.eye).normalize();
+    const y = Math.atan2(dir.x, dir.z) + cam.yaw, p = Math.asin(dir.y) + cam.pitch;
+    camera.lookAt(cam.eye.x + Math.sin(y) * Math.cos(p), cam.eye.y + Math.sin(p), cam.eye.z + Math.cos(y) * Math.cos(p));
+  }
+  if (t - gameClock > (1 / 15)) { gameClock = t; drawGame(reduceMotion ? 0 : t); }
+  crtUniforms.uTime.value = reduceMotion ? 0 : t;
+  if (t - slowClock > 0.5) { slowClock = t; drawClock(new Date()); R.vfd.on = !R.vfd.on || reduceMotion; drawVfd(R.vfd.on); }
+  R.glow.intensity = 0.5 + (reduceMotion ? 0 : Math.sin(t * 6.1) * 0.04 + Math.sin(t * 13.7) * 0.03);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+/* ================= start ================= */
+state.dist = Math.round(sharpDistance() * 100) / 100;
+setMode(location.hash === '#tv' ? 'tv' : 'room', true);
+drawClock(new Date()); drawVfd(true);
+requestAnimationFrame(frame);
+window.__ready = true;
+</script>
+</body>
+</html>
