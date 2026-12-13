@@ -5,7 +5,7 @@ Unofficial work on top of **Nightfall v0.9.2** (tB0nE/nightfall, commit `914c724
 maintaining this fork. Source: `calvinprior1/nightfall-two-phase-latch`, branch `retro-tv-room`
 (`retro/`), plus the earlier branches for the video library.
 
-Support the author of this add-on: [Ko-fi link to be added]
+Support the author of this add-on: https://ko-fi.com/calvinprior
 
 ---
 

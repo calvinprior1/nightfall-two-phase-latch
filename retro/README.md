@@ -28,3 +28,5 @@ Sharp Distance puts the screen where small text is readable (picture 60 degrees 
   reflection panoramas, denoise with OIDN and write the runtime files; `build_overlay.py` builds
   the overlay that the installer applies to the official app.
 - `installer/`: the Windows installer.
+
+Support this work: https://ko-fi.com/calvinprior
