@@ -207,10 +207,10 @@ source is the next step for a public release.
 
 ## 7. Known limits / ideas
 - Room set is fixed at 34-inch (baked); TV Set in passthrough scales freely.
-- Baked light doesn't follow the picture's colour (fixed cool glow).
+- The picture glow follows the stream's average colour (one colour for the whole picture).
 - Panorama reflections are captured at one point (parallax off on large flat surfaces).
-- Ideas: measured-refresh cap (above), frame-time logging while the room shows, dynamic picture
-  glow from the stream's average colour, from-source CI build.
+- Done in update 2: measured-refresh cap, frame report, dynamic picture glow (see §8). Still open:
+  frame-time logging while the room shows, from-source CI build.
 
 ## 8. Update 2 — quick wins, smoothness, room extras
 
