@@ -277,6 +277,27 @@ source is the next step for a public release.
 - Export filter: `assets/retro/*.{nfm,nfl,png,wav,json}` added to `include_filter` so a from-source export
   carries the raw files the loader reads.
 
+### 8.2b After the first night on real hardware (14 Dec)
+- **Bug, fixed:** the watcher set the stream monitor to its *highest* mode on every pass. SudoVDA
+  offers 4000 Hz, Windows did not keep it, so the watcher switched display modes every ~3 s
+  (1,000-3,000 missing frames/min). Now: at most 1000 Hz, once per appearance of the monitor.
+- **Measured cap confirmed:** the headset measures 72.020-72.026 Hz in PC time on this PC; with the
+  cap at 72.006 a frame went missing about once a minute. With measured + 0.005: 7 consecutive minutes
+  with 0 missing. The last measurement per rate is kept in `measured.json` for when the headset is
+  not reporting.
+- `held %` in frames.txt is the two-phase latch's deliberate hold (hysteresis 0.22/0.28 of a period),
+  i.e. time spent in the deferred phase. It costs latency, not smoothness.
+- **Flight recorder** (`detail.csv`, every 3 s while NFPH1 reports arrive): refreshes, lost
+  (Δticks − Δarrivals), the game's own fps from RTSS shared memory (`RTSSSharedMemoryV2`, app entry
+  `dwTime0/dwTime1/dwFrames/dwFrameTime` at +268/+272/+276/+280; lowest of 2 Hz samples), `nvidia-smi`
+  every 15 s (GPU %, VRAM, temperature, clock, encoder %, decoder %), CPU `% Processor Performance`
+  and `% Processor Utility`. Purpose: tell "game presented fewer frames" from "capture/encode
+  delivered fewer than the game presented". Not yet run on Windows.
+- **Meteor host depth:** with `enabled = true` (default) Meteor loads its depth models at start
+  (log: "562 MiB of GPU memory in use") and `DepthFeed::push` NVDEC-decodes every stream frame even
+  with no depth subscriber (inference only runs with one). On a 6 GB card that is a real share.
+  `Start Meteor without 3D.cmd` launches with `--no-depth`.
+
 ### 8.3 Not done (bigger projects, deliberately left out)
 From-source CI build, multiplayer couch, room scanned to the real space.
 

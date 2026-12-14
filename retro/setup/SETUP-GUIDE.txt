@@ -171,6 +171,24 @@ STUTTER CHECK
   above); "network lost N packets" points at Wi-Fi instead.
   PC setup - check.cmd shows the last lines too.
 
+  Flight recorder: %LOCALAPPDATA%\NightfallSmooth\detail.csv, one line every 3
+  seconds while you stream: frames lost, the game's own frame rate (as RivaTuner
+  counts it), graphics card load / memory / temperature, processor speed. It
+  tells the game dipping apart from the PC's capture step dropping frames.
+
+  IF THE GAME DIPS BELOW 72 EVEN THOUGH IT CAN DO 80-100
+    - A frame-rate counter shows an average. Holding 72 needs EVERY frame done
+      inside 13.9 ms; a few slow frames a minute are invisible in the counter
+      and each one is a repeated frame in the headset.
+    - While streaming, the same graphics card also captures and encodes the
+      video, and Nightfall Meteor keeps its 3D depth models loaded (about
+      0.6 GB of graphics memory) and decodes the stream for them. If you play
+      flat games, quit Meteor and start it with "Start Meteor without 3D.cmd".
+    - Call of Duty: set VRAM Scale Target to 70 on a 6 GB card, On-Demand
+      Texture Streaming to Minimal, the Gameplay frame rate limit well above
+      the stream rate (RivaTuner does the limiting) and the Menu frame rate
+      limit to at least the stream rate (menus default to 60).
+
 
 SUPPORT THIS WORK
 -----------------

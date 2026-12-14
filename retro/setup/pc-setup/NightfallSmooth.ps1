@@ -12,7 +12,11 @@ Makes Nightfall + Meteor streaming steady on a Windows PC:
        this PC's clock, and keeps RivaTuner's limit 0.005 fps above it, live while you play. It
        follows the stream rate when you switch 72 / 90 / 120 Hz;
      - writes a frame report (frames.txt): frames the headset never got, per minute, and whether
-       the network lost any. If it lost none, the hitch came from the game or the PC.
+       the network lost any. If it lost none, the hitch came from the game or the PC;
+     - keeps a flight recorder (detail.csv), one line every 3 seconds while you stream: frames
+       lost, the game's own frame rate (from RivaTuner), graphics card load / memory /
+       temperature, processor speed. It shows whether a hitch was the game, the graphics card
+       running out of room, heat, or the capture step.
 Everything it changes is recorded and "uninstall" puts it back.
 
   NightfallSmooth.ps1 -Mode install [-Fps 72]
@@ -48,6 +52,19 @@ $MaxMonitorHz = 1000
 # measurement per rate is kept in measured.json and used while the headset is not reporting.
 $UseMeasuredLimit = $true
 $MeasuredPath = Join-Path $Home2 'measured.json'
+# Flight recorder: one line every 3 s while a headset is streaming, to tell apart the three places a
+# frame can go missing: the game (its own frame rate, from RivaTuner), the graphics card (load,
+# memory, temperature) and the capture/encoder (the game kept its rate but the headset got fewer).
+$DetailPath = Join-Path $Home2 'detail.csv'
+$DetailHeader = 'time,hz,refreshes,lost,exe,game_fps_low,game_fps_last,frame_ms_max,gpu_pct,vram_used_mb,vram_total_mb,gpu_temp_c,gpu_clock_mhz,encoder_pct,decoder_pct,cpu_speed_pct,cpu_busy_pct'
+$script:RtssMap = $null
+$script:RtssView = $null
+$script:RtssSeen = @{}
+$script:SmiPath = $null
+$script:SmiFields = 'utilization.gpu,memory.used,memory.total,temperature.gpu,clocks.current.graphics,utilization.encoder,utilization.decoder'
+$script:CpuState = 0
+$script:CpuSpeed = $null
+$script:CpuBusy = $null
 
 $Native = @'
 using System;
@@ -343,6 +360,126 @@ function Register-WatcherTask {
 
 function Remove-WatcherTask { & schtasks.exe /Delete /TN $TaskName /F 2>&1 | Out-Null }
 
+function Close-Rtss {
+    try { if ($null -ne $script:RtssView) { $script:RtssView.Dispose() } } catch { }
+    try { if ($null -ne $script:RtssMap) { $script:RtssMap.Dispose() } } catch { }
+    $script:RtssView = $null
+    $script:RtssMap = $null
+}
+
+# The game's own frame rate, as RivaTuner counts the frames the game presents (RivaTuner's shared
+# memory, layout from its SDK's RTSSSharedMemory.h). Returns @(exe, frames per second over the last
+# second, last frame's time in ms) for the live application (Call of Duty if it is one of them,
+# otherwise the fastest), or $null.
+function Read-RtssGame {
+    try {
+        if ($null -eq $script:RtssView) {
+            $script:RtssMap = [System.IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting('RTSSSharedMemoryV2', [System.IO.MemoryMappedFiles.MemoryMappedFileRights]::Read)
+            $script:RtssView = $script:RtssMap.CreateViewAccessor(0, 0, [System.IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+        }
+        $view = $script:RtssView
+        if ($view.ReadUInt32(0) -ne 0x52545353) { Close-Rtss; return $null }
+        $entrySize = [long]$view.ReadUInt32(8)
+        $offset = [long]$view.ReadUInt32(12)
+        $count = [int]$view.ReadUInt32(16)
+        if (($entrySize -lt 284) -or ($count -gt 1024)) { return $null }
+        $nowSeconds = [Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency
+        $best = $null
+        for ($i = 0; $i -lt $count; $i++) {
+            $base = $offset + $i * $entrySize
+            $processId = [long]$view.ReadUInt32($base)
+            if ($processId -eq 0) { continue }
+            $t0 = [long]$view.ReadUInt32($base + 268)
+            $t1 = [long]$view.ReadUInt32($base + 272)
+            $frames = [long]$view.ReadUInt32($base + 276)
+            $seen = $script:RtssSeen[$processId]
+            if (($null -eq $seen) -or ($seen[0] -ne $t1)) {
+                $name = ''
+                if ($null -ne $seen) { $name = $seen[2] }
+                $seen = @($t1, $nowSeconds, $name)
+                $script:RtssSeen[$processId] = $seen
+            }
+            # live: its one-second counter moved within the last 2.5 s
+            if ((($nowSeconds - $seen[1]) -gt 2.5) -or ($t1 -le $t0) -or ($frames -le 0)) { continue }
+            if ($seen[2] -eq '') {
+                $chars = New-Object System.Text.StringBuilder
+                for ($k = 0; $k -lt 260; $k++) {
+                    $one = $view.ReadByte($base + 4 + $k)
+                    if ($one -eq 0) { break }
+                    [void]$chars.Append([char]$one)
+                }
+                $leaf = $chars.ToString()
+                $slash = $leaf.LastIndexOf([char]92)
+                if ($slash -ge 0) { $leaf = $leaf.Substring($slash + 1) }
+                $seen[2] = ($leaf -replace ',', ' ')
+                if ($seen[2] -eq '') { $seen[2] = 'unknown' }
+            }
+            $fps = 1000.0 * $frames / ($t1 - $t0)
+            $score = $fps
+            if ($seen[2] -match '(?i)^cod(?!e\b)[^\\]*\.exe$') { $score = $fps + 100000 }
+            if (($null -eq $best) -or ($score -gt $best[0])) {
+                $best = @($score, $seen[2], $fps, ($view.ReadUInt32($base + 280) / 1000.0))
+            }
+        }
+        if ($null -eq $best) { return $null }
+        return @($best[1], $best[2], $best[3])
+    } catch {
+        Close-Rtss
+        return $null
+    }
+}
+
+# Graphics card load, memory, temperature and clock from the NVIDIA driver's own tool, as seven
+# comma-separated values (empty where the driver does not report one).
+function Read-Gpu {
+    $empty = ',,,,,,'
+    try {
+        $ErrorActionPreference = 'Continue'
+        if ($null -eq $script:SmiPath) {
+            $script:SmiPath = ''
+            $candidate = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+            if (Test-Path $candidate) { $script:SmiPath = $candidate }
+        }
+        if ($script:SmiPath -eq '') { return $empty }
+        $out = @(& $script:SmiPath ('--query-gpu=' + $script:SmiFields) '--format=csv,noheader,nounits' 2>$null)
+        $good = ($LASTEXITCODE -eq 0) -and ($out.Count -gt 0) -and ([string]$out[0] -notmatch '(?i)valid|error|usage')
+        if (-not $good) {
+            if ($script:SmiFields -match 'encoder') {
+                # an older driver: ask only for the basics from now on
+                $script:SmiFields = 'utilization.gpu,memory.used,memory.total,temperature.gpu'
+                return $empty
+            }
+            $script:SmiPath = ''
+            return $empty
+        }
+        $values = @(([string]$out[0] -replace '[\[\]\s]', '') -split ',')
+        while ($values.Count -lt 7) { $values += '' }
+        return (($values | Select-Object -First 7) -join ',')
+    } catch {
+        return $empty
+    }
+}
+
+# Processor speed (percent of its nominal clock: it falls when the laptop throttles for heat or
+# power) and how busy it is, as two comma-separated values.
+function Read-Cpu {
+    if ($script:CpuState -lt 0) { return ',' }
+    try {
+        if ($script:CpuState -eq 0) {
+            $script:CpuSpeed = New-Object System.Diagnostics.PerformanceCounter('Processor Information', '% Processor Performance', '_Total')
+            $script:CpuBusy = New-Object System.Diagnostics.PerformanceCounter('Processor Information', '% Processor Utility', '_Total')
+            [void]$script:CpuSpeed.NextValue()
+            [void]$script:CpuBusy.NextValue()
+            $script:CpuState = 1
+            return ','
+        }
+        return ('{0:F0},{1:F0}' -f $script:CpuSpeed.NextValue(), $script:CpuBusy.NextValue())
+    } catch {
+        $script:CpuState = -1
+        return ','
+    }
+}
+
 function Get-RtssLimit([string]$RtssDir) {
     Use-Native
     $profilePath = Join-Path $RtssDir 'Profiles\Global'
@@ -624,6 +761,10 @@ function Invoke-Watch {
     $lastHostRate = 0
     $pending = 0.0
     $lastMeasuredLogged = 0.0
+    $prevCounters = $null
+    $lastGpu = [datetime]::MinValue
+    $minuteGameLow = -1.0
+    $minuteExe = ''
     $first = $null; $latest = $null
     $lossFirst = $null
     $endpoint = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any), 0
@@ -658,8 +799,19 @@ function Invoke-Watch {
                 $lastHello = $now
             }
             $deadline = (Get-Date).AddSeconds(3)
+            $winLow = -1.0; $winLast = -1.0; $winFrame = 0.0; $winExe = ''
+            $nextGame = Get-Date
             while ((Get-Date) -lt $deadline) {
                 $got = $false
+                if ((Get-Date) -ge $nextGame) {
+                    $nextGame = (Get-Date).AddMilliseconds(500)
+                    $game = Read-RtssGame
+                    if ($null -ne $game) {
+                        $winExe = $game[0]; $winLast = $game[1]
+                        if (($winLow -lt 0) -or ($game[1] -lt $winLow)) { $winLow = $game[1] }
+                        if ($game[2] -gt $winFrame) { $winFrame = $game[2] }
+                    }
+                }
                 while ($udp.Available -gt 0) {
                     try { $data = $udp.Receive([ref]$endpoint) } catch { break }
                     $pc = [Diagnostics.Stopwatch]::GetTimestamp() / $freq
@@ -681,6 +833,30 @@ function Invoke-Watch {
             }
             $now = Get-Date
             $reporting = ($now - $lastReport).TotalSeconds -lt 5
+            # 2b. the flight recorder: one line every 3 s while the headset reports
+            try {
+                if ($reporting -and ($null -ne $latest)) {
+                    $refreshesNow = ''; $lostNow = ''
+                    if (($null -ne $prevCounters) -and ($latest[0] -ge $prevCounters[0])) {
+                        $refreshesNow = $latest[2] - $prevCounters[2]
+                        $lostNow = $refreshesNow - ($latest[0] - $prevCounters[0])
+                    }
+                    $prevCounters = $latest
+                    $gameText = ',,,'
+                    if ($winLow -ge 0) {
+                        if (($minuteGameLow -lt 0) -or ($winLow -lt $minuteGameLow)) { $minuteGameLow = $winLow }
+                        $minuteExe = $winExe
+                        $gameText = ('{0},{1:F1},{2:F1},{3:F1}' -f $winExe, $winLow, $winLast, $winFrame)
+                    }
+                    $gpuNow = ',,,,,,'
+                    if (($now - $lastGpu).TotalSeconds -ge 15) { $gpuNow = Read-Gpu; $lastGpu = $now }
+                    $cpuNow = Read-Cpu
+                    if ((Test-Path $DetailPath) -and ((Get-Item $DetailPath).Length -gt 4mb)) { Move-Item $DetailPath ($DetailPath + '.old') -Force }
+                    if (-not (Test-Path $DetailPath)) { Set-Content -Path $DetailPath -Value $DetailHeader -Encoding UTF8 }
+                    $detail = ('{0},{1:F0},{2},{3},{4},{5},{6}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $clock.Nominal, $refreshesNow, $lostNow, $gameText, $gpuNow, $cpuNow)
+                    Add-Content -Path $DetailPath -Value $detail -Encoding UTF8
+                } else { $prevCounters = $null }
+            } catch { }
             # 3. the frame limit
             if ($rtss -and (($now - $lastDecision).TotalSeconds -ge 30)) {
                 $lastDecision = $now
@@ -745,10 +921,12 @@ function Invoke-Watch {
                         else { $lossText = ('network lost {0} packets ({1} damaged frames)' -f $lostPackets, $badFrames) }
                     }
                     $line = ('{0}  {1:N0} Hz  missing {2:N0}/min  held {3:N0}%  limit {4:N3}  {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $clock.Nominal, ($missing / $minutes), (100.0 * ($latest[1] - $first[1]) / [Math]::Max(1, $arrived)), ((Get-RtssLimit $rtss)[0] / 1000.0), $lossText)
+                    if ($minuteGameLow -ge 0) { $line = $line + ('  | game lowest second {0:N0} fps ({1})' -f $minuteGameLow, $minuteExe) }
                     if ((Test-Path $FramesPath) -and ((Get-Item $FramesPath).Length -gt 500kb)) { Move-Item $FramesPath ($FramesPath + '.old') -Force }
                     Add-Content -Path $FramesPath -Value $line -Encoding UTF8
                 }
                 $first = $latest; $lossFirst = Get-StreamLoss; $lastFrames = $now
+                $minuteGameLow = -1.0
             }
         } catch {
             Write-Log ('watcher error: ' + $_.Exception.Message)
