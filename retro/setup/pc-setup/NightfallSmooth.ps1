@@ -42,9 +42,12 @@ $Margin = 0.005
 # The stream monitor is never set above this: 1000 Hz is what was tested smooth. Higher modes
 # (the virtual display offers 4000 Hz) make Windows composite far more often and cost frames.
 $MaxMonitorHz = 1000
-# Measured-refresh frame limit: off. The measurement is only logged until it is proven; the limit
-# stays at the stream rate + 0.006 that was tested smooth.
-$UseMeasuredLimit = $false
+# Measured-refresh frame limit: on. Your headset measures 72.020-72.026 Hz in this PC's time, so a
+# fixed 72.006 runs the PC slower than the headset and a frame goes missing about once a minute,
+# with the frames drifting across the headset's display deadline (judder) on the way. The last
+# measurement per rate is kept in measured.json and used while the headset is not reporting.
+$UseMeasuredLimit = $true
+$MeasuredPath = Join-Path $Home2 'measured.json'
 
 $Native = @'
 using System;
@@ -683,26 +686,42 @@ function Invoke-Watch {
                 $lastDecision = $now
                 $target = 0.0
                 $why = ''
+                $nominal = 0
+                $measured = 0.0
                 if ($reporting -and ($clock.Nominal -gt 0)) {
+                    $nominal = [int]$clock.Nominal
                     $measured = $clock.RefreshInPcTime()
-                    if (($measured -gt 0) -and $UseMeasuredLimit) { $target = $measured + $Margin; $why = ('headset measured at {0:N4} Hz' -f $measured) }
-                    elseif ($measured -gt 0) {
-                        $target = $clock.Nominal + 0.006; $why = ('stream rate {0:N0} fps + 0.006 (headset measured at {1:N4} Hz, logged only)' -f $clock.Nominal, $measured)
-                        if ([Math]::Abs($measured - $lastMeasuredLogged) -ge 0.002) { Write-Log $why; $lastMeasuredLogged = $measured }
-                    }
-                    else { $target = $clock.Nominal + 0.006; $why = ('headset reports {0:N0} Hz (still measuring)' -f $clock.Nominal) }
                 } elseif ($config) {
-                    $hostRate = Get-StreamFps $config
-                    if ($hostRate -gt 0) { $target = $hostRate + 0.006; $why = ('stream rate {0:N0} fps from the host (no headset reports)' -f $hostRate) }
+                    $nominal = [int][Math]::Round((Get-StreamFps $config))
+                }
+                $saved = @{}
+                if (Test-Path $MeasuredPath) {
+                    try { (Get-Content $MeasuredPath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $saved[$_.Name] = [double]$_.Value } } catch { }
+                }
+                if ($measured -gt 0) {
+                    if ([Math]::Abs($measured - $lastMeasuredLogged) -ge 0.002) {
+                        Write-Log ('headset measured at {0:N4} Hz' -f $measured); $lastMeasuredLogged = $measured
+                        $saved[[string]$nominal] = [Math]::Round($measured, 4)
+                        try { $saved | ConvertTo-Json | Set-Content -Path $MeasuredPath -Encoding UTF8 } catch { }
+                    }
+                }
+                if ($nominal -gt 0) {
+                    if (($measured -gt 0) -and $UseMeasuredLimit) {
+                        $target = $measured + $Margin; $why = ('headset measured at {0:N4} Hz' -f $measured)
+                    } elseif ($UseMeasuredLimit -and $saved.ContainsKey([string]$nominal) -and ([Math]::Abs($saved[[string]$nominal] - $nominal) -lt 0.05)) {
+                        $target = $saved[[string]$nominal] + $Margin; $why = ('last measurement for {0} Hz: {1:N4}' -f $nominal, $saved[[string]$nominal])
+                    } else {
+                        $target = $nominal + 0.006; $why = ('stream rate {0} fps + 0.006' -f $nominal)
+                    }
                 }
                 if ($target -gt 0) {
                     $limit = [int][Math]::Round($target * 1000)
                     $current = Get-RtssLimit $rtss
                     $currentFps = $current[0] / [double]$current[1]
-                    if ([Math]::Abs($limit / 1000.0 - $currentFps) -ge 0.002) {
+                    if ([Math]::Abs($limit / 1000.0 - $currentFps) -ge 0.004) {
                         # change only when the new value has held for two decisions, except a new stream rate
                         $rateChange = [Math]::Abs($limit / 1000.0 - $currentFps) -gt 0.5
-                        if ($rateChange -or ([Math]::Abs($pending - $limit) -lt 1.5)) {
+                        if ($rateChange -or ([Math]::Abs($pending - $limit) -lt 3)) {
                             Set-RtssLimit $rtss $limit 1000
                             Write-Log ('frame limit {0:N3} -> {1:N3} fps ({2})' -f $currentFps, ($limit / 1000.0), $why)
                             $pending = 0.0
