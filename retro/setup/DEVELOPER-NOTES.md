@@ -319,6 +319,22 @@ source is the next step for a public release.
   summary in both cases.
 - Not run on Windows yet (no PowerShell here); brace/quote balance and every called function checked.
 
+### 8.2d First evening with steady clocks (14 Dec, 20:30-20:45)
+- GPU floor accepted (1863-3105 MHz; ran 2595-2610 MHz), power plan already full. GPU never limited
+  (45-80 % busy, nothing in the clock-event reasons). CoD ran 71-72 fps with no stream in a lobby
+  but 60-67 fps in matches with or without a stream, CPU 50-90 % busy: CPU-limited.
+- While streaming at 65 fps game rate, Vibepollo still delivered ~72 frames/s (popped_real 719/10 s),
+  so ~7 of every 72 streamed frames repeat a game image; Nightfall's counters all read ~72.
+- User reported worse latency and stutter. Earlier reports on this laptop (Downloads:
+  WMI-Poller-Report, DeepCheck-Report) tie stalls to programs polling the graphics driver every
+  second (Winhanced WHService querying Win32_VideoController). The 1 Hz NVML sampling added that
+  evening is the same kind of polling, so: `$GpuReadings = $false`, `$LockGpuClocks = $false`
+  (floor removed at watcher start from clocklock.json). Per-program CPU added instead
+  (`Read-TopProcesses`, Process perf category via ReadCategory, every 30 s, no handles opened).
+- The headset was updated to update 2 the same evening (TV Set / 90s Room draw eye buffers with
+  4x MSAA; compositor layers are submitted with each app frame, so a late app frame also delays
+  the picture). Not yet separated from the PC-side change.
+
 ### 8.3 Not done (bigger projects, deliberately left out)
 From-source CI build, multiplayer couch, room scanned to the real space.
 

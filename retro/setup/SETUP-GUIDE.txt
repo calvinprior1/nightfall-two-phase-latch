@@ -180,20 +180,20 @@ STUTTER CHECK
     Under a frame cap the processor and graphics card are partly idle, and a
     laptop lowers their clocks to save power. The next busy moment arrives
     before they climb back, frames run late, and the game falls below a cap it
-    beats easily uncapped. The helper now stops that ("steady clocks"): while
-    you stream or play Call of Duty it sets the power plan to full performance
-    and gives the graphics clock a floor, and puts both back a minute after you
-    stop. Also, once:
+    beats easily uncapped. The helper sets the power plan to full performance
+    while you stream or play Call of Duty ("steady clocks") and puts it back a
+    minute after you stop. (It no longer touches the graphics card or reads it
+    while you play: programs that poll the graphics driver have caused stalls on
+    this laptop.) Also, once:
       - Call of Duty > Graphics: NVIDIA Reflex Low Latency = On + Boost
         (keeps the graphics clock up; this is NVIDIA's own setting)
       - NVIDIA Control Panel > Manage 3D settings > Program Settings > Call of
         Duty > Power management mode = Prefer maximum performance
       - Windows Settings > System > Power: Best performance, laptop plugged in,
         and your laptop maker's Performance / Turbo mode
-    The frame report (frames.txt) now also shows, every minute, the graphics
-    clock range, what held it back (power saving, power limit, heat), the
-    lowest processor speed, and how often the game was below the limit - with
-    or without a stream.
+    The frame report (frames.txt) now also shows, every minute, how often the
+    game was below the limit, the lowest processor speed and the programs using
+    the most processor time - with or without a stream.
 
 
 SUPPORT THIS WORK

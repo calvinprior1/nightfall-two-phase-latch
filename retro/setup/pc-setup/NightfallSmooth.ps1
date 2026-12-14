@@ -13,15 +13,13 @@ Makes Nightfall + Meteor streaming steady on a Windows PC:
        follows the stream rate when you switch 72 / 90 / 120 Hz;
      - writes a frame report (frames.txt): frames the headset never got, per minute, and whether
        the network lost any. If it lost none, the hitch came from the game or the PC;
-     - keeps the processor and graphics card at full speed while you stream or play Call of Duty
-       ("steady clocks"). Under a frame cap they are partly idle, and a laptop then lowers its
-       clocks to save power; the next busy moment arrives before they climb back, so frames run
-       late and the game drops below a cap it beats easily uncapped. Everything is put back when
-       the game and stream end;
+     - keeps the power plan at full performance while you stream or play Call of Duty
+       ("steady clocks"), and puts it back when the game and stream end;
      - keeps a flight recorder (detail.csv), one line every 3 seconds while you stream or play:
-       frames lost, the game's own frame rate (from RivaTuner), graphics card clock, load,
-       memory, temperature, power and what is holding its clock back, processor speed. It shows
-       whether a hitch was the game, power saving, heat, memory, or the capture step.
+       frames lost, the game's own frame rate (from RivaTuner), processor speed and load, and every
+       30 seconds the programs using the most processor time. It never asks the graphics driver
+       for anything while you play: on this laptop, programs that poll the graphics driver have
+       caused stalls.
 Everything it changes is recorded and "uninstall" puts it back.
 
   NightfallSmooth.ps1 -Mode install [-Fps 72]
@@ -61,13 +59,17 @@ $MeasuredPath = Join-Path $Home2 'measured.json'
 # frame can go missing: the game (its own frame rate, from RivaTuner), the graphics card (load,
 # memory, temperature) and the capture/encoder (the game kept its rate but the headset got fewer).
 $DetailPath = Join-Path $Home2 'detail.csv'
-$DetailHeader = 'time,stream,hz,refreshes,lost,exe,game_fps_low,game_fps_last,frame_ms_max,cap_fps,gpu_pct_max,vram_used_mb,vram_total_mb,gpu_temp_c_max,gpu_clock_mhz_min,gpu_clock_mhz_max,encoder_pct,decoder_pct,gpu_power_w_max,gpu_pstate_worst,gpu_held_back_by,cpu_speed_pct,cpu_busy_pct,steady_clocks'
+$DetailHeader = 'time,stream,hz,refreshes,lost,exe,game_fps_low,game_fps_last,frame_ms_max,cap_fps,gpu_pct_max,vram_used_mb,vram_total_mb,gpu_temp_c_max,gpu_clock_mhz_min,gpu_clock_mhz_max,encoder_pct,decoder_pct,gpu_power_w_max,gpu_pstate_worst,gpu_held_back_by,cpu_speed_pct,cpu_busy_pct,steady_clocks,busiest'
 # Steady clocks: while a stream or the game runs, the processor's power plan is set to full
 # performance (energy preference 0, no parked cores) and the graphics clock gets a floor at
 # $GpuFloor of its maximum. The previous values are written to clocklock.json first and put back
 # a minute after the game and stream end (also after a crash: the next start puts them back).
 $SteadyClocks = $true
-$LockGpuClocks = $true
+# The graphics clock floor and graphics card readings are off: the card was never the limit (it ran
+# at full clock with spare capacity), the floor only added heat, and asking the graphics driver for
+# readings every second is the kind of polling that has caused stalls on this laptop before.
+$LockGpuClocks = $false
+$GpuReadings = $false
 $GpuFloor = 0.6
 $GamePattern = '(?i)^(cod|blackops|modernwarfare|mw\d|warzone)'
 $LockPath = Join-Path $Home2 'clocklock.json'
@@ -489,7 +491,7 @@ function Get-MeteorLog { return (Join-Path $env:LOCALAPPDATA 'Nightfall Meteor\m
 
 # Last headset address Nightfall Meteor saw (its log names each streaming headset).
 function Get-HeadsetAddress {
-    $tail = Read-Tail (Get-MeteorLog) 2mb
+    $tail = Read-Tail (Get-MeteorLog) 512kb
     foreach ($pattern in @('video tap \[(?:::ffff:)?([0-9.]+)\]', 'Discovery probe from \[(?:::ffff:)?([0-9.]+)\]')) {
         $found = [regex]::Matches($tail, $pattern)
         if ($found.Count -gt 0) { return $found[$found.Count - 1].Groups[1].Value }
@@ -743,7 +745,7 @@ function Get-Cell($Value, [string]$Format) {
 function New-Window {
     return @{ low = -1.0; last = -1.0; frame = 0.0; exe = ''; game = $false; slow = 0; samples = 0
         util = -1; memUsed = -1; memTotal = -1; temp = -1; clockMin = -1; clockMax = -1; enc = -1; dec = -1
-        power = -1; pstate = -1; reasons = [long]-1; gpuSamples = 0; cpuSpeedMin = -1 }
+        power = -1; pstate = -1; reasons = [long]-1; gpuSamples = 0; cpuSpeedMin = -1; busiest = '' }
 }
 
 function Add-GpuSample($W, $G) {
@@ -784,6 +786,7 @@ function Add-Window($M, $W) {
         $M.reasons = $M.reasons -bor $W.reasons
     }
     if (($W.cpuSpeedMin -ge 0) -and (($M.cpuSpeedMin -lt 0) -or ($W.cpuSpeedMin -lt $M.cpuSpeedMin))) { $M.cpuSpeedMin = $W.cpuSpeedMin }
+    if ($W.busiest) { $M.busiest = $W.busiest }
 }
 
 function Format-Minute($M, [bool]$Steady) {
@@ -795,7 +798,52 @@ function Format-Minute($M, [bool]$Steady) {
     if ($M.reasons -ge 0) { $parts += ('held back by ' + (Format-ClockLimits $M.reasons)) }
     if ($M.cpuSpeedMin -ge 0) { $parts += ('processor speed down to {0}%' -f $M.cpuSpeedMin) }
     $parts += ('steady clocks ' + $(if ($Steady) { 'on' } else { 'off' }))
+    if ($M.busiest) { $parts += ('busiest: ' + $M.busiest) }
     return ($parts -join ', ')
+}
+
+# The programs that used the most processor time since the last call, from Windows' own
+# per-process counters (no program is opened, so the game is not touched). Returns text such as
+# 'cod 41% sunshine 9% nightfall-meteor 6%' (percent of the whole processor), or ''.
+$script:ProcPrev = $null
+$script:ProcState = 0
+function Read-TopProcesses([int]$Count) {
+    if ($script:ProcState -lt 0) { return '' }
+    try {
+        $category = New-Object System.Diagnostics.PerformanceCounterCategory('Process')
+        $data = $category.ReadCategory()
+        $times = $data['% Processor Time']
+        if ($null -eq $times) { $script:ProcState = -1; return '' }
+        $values = @{}
+        $stamp = [long]0
+        foreach ($name in @($times.Keys)) {
+            if (($name -eq '_Total') -or ($name -eq 'Idle')) { continue }
+            $sample = $times[$name].Sample
+            $values[[string]$name] = [long]$sample.RawValue
+            $stamp = [long]$sample.TimeStamp100nSec
+        }
+        $text = ''
+        if (($null -ne $script:ProcPrev) -and ($stamp -gt $script:ProcPrev.stamp)) {
+            $span = [double]($stamp - $script:ProcPrev.stamp) * [Environment]::ProcessorCount
+            $byName = @{}
+            foreach ($name in $values.Keys) {
+                if (-not $script:ProcPrev.values.ContainsKey($name)) { continue }
+                $delta = $values[$name] - $script:ProcPrev.values[$name]
+                if ($delta -le 0) { continue }
+                $base = $name -replace '#\d+$', ''
+                if (-not $byName.ContainsKey($base)) { $byName[$base] = 0.0 }
+                $byName[$base] = $byName[$base] + (100.0 * $delta / $span)
+            }
+            $top = @($byName.GetEnumerator() | Where-Object { $_.Value -ge 1 } | Sort-Object Value -Descending | Select-Object -First $Count)
+            $text = (($top | ForEach-Object { '{0} {1:N0}%' -f $_.Key, $_.Value }) -join ' ')
+        }
+        $script:ProcPrev = @{ stamp = $stamp; values = $values }
+        return $text
+    } catch {
+        $script:ProcState = -1
+        Write-Log ('per-program processor readings off: ' + $_.Exception.Message)
+        return ''
+    }
 }
 
 function Get-RtssLimit([string]$RtssDir) {
@@ -1096,6 +1144,7 @@ function Invoke-Watch {
     $lastMeasuredLogged = 0.0
     $prevCounters = $null
     $lastSmi = [datetime]::MinValue
+    $lastBusiest = [datetime]::MinValue
     $lastProcessCheck = [datetime]::MinValue
     $gameProcess = $false
     $lastVideoCheck = [datetime]::MinValue
@@ -1154,7 +1203,7 @@ function Invoke-Watch {
                 $lastProcessCheck = $now
                 $gameProcess = [bool](@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $GamePattern }).Count)
             }
-            if ($active -and (-not $gpuTried)) { $gpuTried = $true; $gpuReady = Use-Gpu }
+            if ($GpuReadings -and $active -and (-not $gpuTried)) { $gpuTried = $true; $gpuReady = Use-Gpu }
             # 3 seconds of listening: headset reports, the game's frame rate twice a second,
             # the graphics card once a second
             $win = New-Window
@@ -1214,7 +1263,7 @@ function Invoke-Watch {
             # 4. the flight recorder: one line every 3 s while the headset reports or the game runs
             try {
                 if ($reporting -or $win.game) {
-                    if ($gpuTried -and (-not $gpuReady) -and (($now - $lastSmi).TotalSeconds -ge 15)) {
+                    if ($GpuReadings -and $gpuTried -and (-not $gpuReady) -and (($now - $lastSmi).TotalSeconds -ge 15)) {
                         $lastSmi = $now
                         $smi = @(([string](Read-GpuSmi)) -split ',')
                         $values = New-Object 'long[]' 10
@@ -1227,6 +1276,10 @@ function Invoke-Watch {
                     }
                     $cpu = Read-Cpu
                     $win.cpuSpeedMin = $cpu[0]
+                    if (($now - $lastBusiest).TotalSeconds -ge 30) {
+                        $lastBusiest = $now
+                        $win.busiest = Read-TopProcesses 6
+                    }
                     $refreshesNow = ''; $lostNow = ''
                     if ($reporting -and ($null -ne $latest)) {
                         if (($null -ne $prevCounters) -and ($latest[0] -ge $prevCounters[0])) {
@@ -1251,7 +1304,8 @@ function Invoke-Watch {
                         (Get-Cell $win.enc '{0}'), (Get-Cell $win.dec '{0}'), (Get-Cell $win.power '{0}'),
                         (Get-Cell $win.pstate 'P{0}'), $limits,
                         (Get-Cell $cpu[0] '{0}'), (Get-Cell $cpu[1] '{0}'),
-                        $(if ($steadyOn) { '1' } else { '0' })
+                        $(if ($steadyOn) { '1' } else { '0' }),
+                        ($win.busiest -replace ',', ' ')
                     )
                     # a file from an older version has other columns: start a new one
                     if (Test-Path $DetailPath) {
