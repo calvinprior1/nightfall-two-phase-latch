@@ -39,6 +39,12 @@ $TaskName = 'NightfallSmooth'
 $FramesPath = Join-Path $Home2 'frames.txt'
 $HeadsetPort = 47951
 $Margin = 0.005
+# The stream monitor is never set above this: 1000 Hz is what was tested smooth. Higher modes
+# (the virtual display offers 4000 Hz) make Windows composite far more often and cost frames.
+$MaxMonitorHz = 1000
+# Measured-refresh frame limit: off. The measurement is only logged until it is proven; the limit
+# stays at the stream rate + 0.006 that was tested smooth.
+$UseMeasuredLimit = $false
 
 $Native = @'
 using System;
@@ -143,19 +149,21 @@ public static class NfNative
     }
 
     // Highest refresh rate the display offers at its current size and colour depth.
-    public static int HighestRefresh(string device)
+    public static int HighestRefresh(string device) { return HighestRefresh(device, int.MaxValue); }
+
+    public static int HighestRefresh(string device, int cap)
     {
         DEVMODE current = new DEVMODE();
         current.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
         if (!EnumDisplaySettings(device, -1, ref current)) return 0;
-        int best = current.dmDisplayFrequency;
+        int best = current.dmDisplayFrequency <= cap ? current.dmDisplayFrequency : 0;
         for (int index = 0; index < 4096; index++)
         {
             DEVMODE mode = new DEVMODE();
             mode.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
             if (!EnumDisplaySettings(device, index, ref mode)) break;
             if (mode.dmPelsWidth == current.dmPelsWidth && mode.dmPelsHeight == current.dmPelsHeight &&
-                mode.dmBitsPerPel == current.dmBitsPerPel && mode.dmDisplayFrequency > best)
+                mode.dmBitsPerPel == current.dmBitsPerPel && mode.dmDisplayFrequency > best && mode.dmDisplayFrequency <= cap)
                 best = mode.dmDisplayFrequency;
         }
         return best;
@@ -514,7 +522,7 @@ function Invoke-Status {
         $parts = $entry -split '\|'
         $mark = ''
         if (($parts[1] + ' ' + $parts[2] + ' ' + $parts[3]) -match $DisplayMatch) { $mark = '   <-- stream monitor' }
-        Say ('Display {0}: {1} Hz now, {2} Hz highest | {3} | {4}{5}' -f $parts[0], [NfNative]::CurrentRefresh($parts[0]), [NfNative]::HighestRefresh($parts[0]), $parts[1], $parts[2], $mark)
+        Say ('Display {0}: {1} Hz now, {2} Hz highest | {3} | {4}{5}' -f $parts[0], [NfNative]::CurrentRefresh($parts[0]), [NfNative]::HighestRefresh($parts[0], $MaxMonitorHz), $parts[1], $parts[2], $mark)
     }
     if (Test-Path $FramesPath) {
         Say ''
@@ -612,6 +620,7 @@ function Invoke-Watch {
     $lastFrames = Get-Date
     $lastHostRate = 0
     $pending = 0.0
+    $lastMeasuredLogged = 0.0
     $first = $null; $latest = $null
     $lossFirst = $null
     $endpoint = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any), 0
@@ -620,20 +629,25 @@ function Invoke-Watch {
         try {
             if (-not (Test-HostRunning)) { Start-Sleep -Seconds 10; continue }
             $now = Get-Date
-            # 1. the stream monitor's refresh rate
-            if ($true) {
-                foreach ($display in @(Get-StreamDisplays)) {
-                    $name = $display.Name
-                    if ($retryAfter.ContainsKey($name) -and ($now -lt $retryAfter[$name])) { continue }
-                    $cur = [NfNative]::CurrentRefresh($name)
-                    $best = [NfNative]::HighestRefresh($name)
-                    if (($best -gt 0) -and ($cur -gt 0) -and ($cur -lt $best)) {
-                        $result = [NfNative]::SetRefresh($name, $best)
-                        if ($result -eq 0) { Write-Log ("stream monitor $name set from $cur Hz to $best Hz") }
-                        else { Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); trying again in a minute"); $retryAfter[$name] = $now.AddSeconds(60) }
-                    }
+            # 1. the stream monitor's refresh rate: once each time a stream monitor appears, at
+            # most $MaxMonitorHz. If Windows does not keep the mode it is left alone until the
+            # monitor comes back: changing display modes during play is itself a big hitch.
+            $displays = @(Get-StreamDisplays)
+            $present = @{}
+            foreach ($display in $displays) {
+                $name = $display.Name
+                $present[$name] = $true
+                if ($retryAfter.ContainsKey($name)) { continue }
+                $retryAfter[$name] = $true
+                $cur = [NfNative]::CurrentRefresh($name)
+                $best = [NfNative]::HighestRefresh($name, $MaxMonitorHz)
+                if (($best -gt 0) -and ($cur -gt 0) -and ($cur -ne $best)) {
+                    $result = [NfNative]::SetRefresh($name, $best)
+                    if ($result -eq 0) { Write-Log ("stream monitor $name set from $cur Hz to $best Hz (once)") }
+                    else { Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); leaving it at $cur Hz") }
                 }
             }
+            foreach ($gone in @($retryAfter.Keys | Where-Object { -not $present.ContainsKey($_) })) { $retryAfter.Remove($gone) }
             # 2. the headset's reports
             if (($now - $lastAddressCheck).TotalSeconds -ge 10) { $address = Get-HeadsetAddress; $lastAddressCheck = $now }
             if ($address -and (($now - $lastHello).TotalSeconds -ge 1)) {
@@ -671,7 +685,11 @@ function Invoke-Watch {
                 $why = ''
                 if ($reporting -and ($clock.Nominal -gt 0)) {
                     $measured = $clock.RefreshInPcTime()
-                    if ($measured -gt 0) { $target = $measured + $Margin; $why = ('headset measured at {0:N4} Hz' -f $measured) }
+                    if (($measured -gt 0) -and $UseMeasuredLimit) { $target = $measured + $Margin; $why = ('headset measured at {0:N4} Hz' -f $measured) }
+                    elseif ($measured -gt 0) {
+                        $target = $clock.Nominal + 0.006; $why = ('stream rate {0:N0} fps + 0.006 (headset measured at {1:N4} Hz, logged only)' -f $clock.Nominal, $measured)
+                        if ([Math]::Abs($measured - $lastMeasuredLogged) -ge 0.002) { Write-Log $why; $lastMeasuredLogged = $measured }
+                    }
                     else { $target = $clock.Nominal + 0.006; $why = ('headset reports {0:N0} Hz (still measuring)' -f $clock.Nominal) }
                 } elseif ($config) {
                     $hostRate = Get-StreamFps $config
