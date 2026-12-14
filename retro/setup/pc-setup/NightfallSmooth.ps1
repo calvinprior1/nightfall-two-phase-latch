@@ -13,10 +13,15 @@ Makes Nightfall + Meteor streaming steady on a Windows PC:
        follows the stream rate when you switch 72 / 90 / 120 Hz;
      - writes a frame report (frames.txt): frames the headset never got, per minute, and whether
        the network lost any. If it lost none, the hitch came from the game or the PC;
-     - keeps a flight recorder (detail.csv), one line every 3 seconds while you stream: frames
-       lost, the game's own frame rate (from RivaTuner), graphics card load / memory /
-       temperature, processor speed. It shows whether a hitch was the game, the graphics card
-       running out of room, heat, or the capture step.
+     - keeps the processor and graphics card at full speed while you stream or play Call of Duty
+       ("steady clocks"). Under a frame cap they are partly idle, and a laptop then lowers its
+       clocks to save power; the next busy moment arrives before they climb back, so frames run
+       late and the game drops below a cap it beats easily uncapped. Everything is put back when
+       the game and stream end;
+     - keeps a flight recorder (detail.csv), one line every 3 seconds while you stream or play:
+       frames lost, the game's own frame rate (from RivaTuner), graphics card clock, load,
+       memory, temperature, power and what is holding its clock back, processor speed. It shows
+       whether a hitch was the game, power saving, heat, memory, or the capture step.
 Everything it changes is recorded and "uninstall" puts it back.
 
   NightfallSmooth.ps1 -Mode install [-Fps 72]
@@ -56,7 +61,23 @@ $MeasuredPath = Join-Path $Home2 'measured.json'
 # frame can go missing: the game (its own frame rate, from RivaTuner), the graphics card (load,
 # memory, temperature) and the capture/encoder (the game kept its rate but the headset got fewer).
 $DetailPath = Join-Path $Home2 'detail.csv'
-$DetailHeader = 'time,hz,refreshes,lost,exe,game_fps_low,game_fps_last,frame_ms_max,gpu_pct,vram_used_mb,vram_total_mb,gpu_temp_c,gpu_clock_mhz,encoder_pct,decoder_pct,cpu_speed_pct,cpu_busy_pct'
+$DetailHeader = 'time,stream,hz,refreshes,lost,exe,game_fps_low,game_fps_last,frame_ms_max,cap_fps,gpu_pct_max,vram_used_mb,vram_total_mb,gpu_temp_c_max,gpu_clock_mhz_min,gpu_clock_mhz_max,encoder_pct,decoder_pct,gpu_power_w_max,gpu_pstate_worst,gpu_held_back_by,cpu_speed_pct,cpu_busy_pct,steady_clocks'
+# Steady clocks: while a stream or the game runs, the processor's power plan is set to full
+# performance (energy preference 0, no parked cores) and the graphics clock gets a floor at
+# $GpuFloor of its maximum. The previous values are written to clocklock.json first and put back
+# a minute after the game and stream end (also after a crash: the next start puts them back).
+$SteadyClocks = $true
+$LockGpuClocks = $true
+$GpuFloor = 0.6
+$GamePattern = '(?i)^(cod|blackops|modernwarfare|mw\d|warzone)'
+$LockPath = Join-Path $Home2 'clocklock.json'
+$ProcessorSub = '54533251-82be-4824-96c1-47b60b740d00'
+$ProcessorSettings = [ordered]@{
+    '36687f9e-e3a5-4dbf-b1dc-15eb381c6863' = @(0, 'processor energy preference')
+    '36687f9e-e3a5-4dbf-b1dc-15eb381c6864' = @(0, 'efficient-core energy preference')
+    '0cc5b647-c1df-4637-891a-dec35c318583' = @(100, 'cores kept awake %')
+}
+$script:GpuState = 0
 $script:RtssMap = $null
 $script:RtssView = $null
 $script:RtssSeen = @{}
@@ -217,6 +238,139 @@ public static class NfNative
 function Say([string]$Text) {
     [Console]::WriteLine($Text)
     if ($Report) { Add-Content -Path $Report -Value $Text -Encoding UTF8 }
+}
+
+$GpuNative = @'
+using System;
+using System.Runtime.InteropServices;
+
+// The graphics card's own readings and clock floor, straight from the NVIDIA driver's NVML library
+// (nvml.dll, installed with the driver). Read in-process: cheap enough to sample every second.
+public static class NfGpu
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct Utilization { public uint Gpu; public uint Memory; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemoryInfo { public ulong Total; public ulong Free; public ulong Used; }
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2")] static extern int NvInit();
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] static extern int NvHandle(uint index, out IntPtr device);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetClockInfo")] static extern int NvClock(IntPtr device, int type, out uint mhz);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMaxClockInfo")] static extern int NvMaxClock(IntPtr device, int type, out uint mhz);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetUtilizationRates")] static extern int NvUtilization(IntPtr device, out Utilization rates);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetTemperature")] static extern int NvTemperature(IntPtr device, int sensor, out uint celsius);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPerformanceState")] static extern int NvPState(IntPtr device, out int pstate);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPowerUsage")] static extern int NvPower(IntPtr device, out uint milliwatts);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMemoryInfo")] static extern int NvMemory(IntPtr device, out MemoryInfo memory);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetEncoderUtilization")] static extern int NvEncoder(IntPtr device, out uint percent, out uint periodUs);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetDecoderUtilization")] static extern int NvDecoder(IntPtr device, out uint percent, out uint periodUs);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetCurrentClocksEventReasons")] static extern int NvEventReasons(IntPtr device, out ulong bits);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetCurrentClocksThrottleReasons")] static extern int NvThrottleReasons(IntPtr device, out ulong bits);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceSetGpuLockedClocks")] static extern int NvLock(IntPtr device, uint minMhz, uint maxMhz);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceResetGpuLockedClocks")] static extern int NvUnlock(IntPtr device);
+
+    static IntPtr device = IntPtr.Zero;
+    static bool ready = false;
+    static bool tried = false;
+    static int reasonsApi = 0;   // 0 untried, 1 event reasons, 2 throttle reasons (older drivers), 3 none
+
+    public static string Error = "";
+
+    public static bool Open()
+    {
+        if (ready) return true;
+        if (tried) return false;
+        tried = true;
+        try
+        {
+            int result = NvInit();
+            if (result != 0) { Error = "NVML start failed (" + result + ")"; return false; }
+            result = NvHandle(0, out device);
+            if (result != 0) { Error = "no NVIDIA graphics card (" + result + ")"; return false; }
+            ready = true;
+            return true;
+        }
+        catch (Exception e) { Error = e.GetType().Name + ": " + e.Message; return false; }
+    }
+
+    // 0 load %, 1 memory used MB, 2 memory total MB, 3 temperature C, 4 graphics clock MHz,
+    // 5 encoder %, 6 decoder %, 7 power W, 8 performance state (0 = full speed), 9 clock-limit bits.
+    // -1 where the driver gives nothing.
+    public static long[] Sample()
+    {
+        long[] v = new long[10];
+        for (int i = 0; i < v.Length; i++) v[i] = -1;
+        if (!Open()) return v;
+        uint a, b;
+        int p;
+        try { Utilization u; if (NvUtilization(device, out u) == 0) v[0] = u.Gpu; } catch (Exception) { }
+        try { MemoryInfo m; if (NvMemory(device, out m) == 0) { v[1] = (long)(m.Used >> 20); v[2] = (long)(m.Total >> 20); } } catch (Exception) { }
+        try { if (NvTemperature(device, 0, out a) == 0) v[3] = a; } catch (Exception) { }
+        try { if (NvClock(device, 0, out a) == 0) v[4] = a; } catch (Exception) { }
+        try { if (NvEncoder(device, out a, out b) == 0) v[5] = a; } catch (Exception) { }
+        try { if (NvDecoder(device, out a, out b) == 0) v[6] = a; } catch (Exception) { }
+        try { if (NvPower(device, out a) == 0) v[7] = (a + 500) / 1000; } catch (Exception) { }
+        try { if (NvPState(device, out p) == 0 && p >= 0 && p <= 15) v[8] = p; } catch (Exception) { }
+        v[9] = Reasons();
+        return v;
+    }
+
+    static long Reasons()
+    {
+        ulong bits;
+        if (reasonsApi <= 1)
+        {
+            try { if (NvEventReasons(device, out bits) == 0) { reasonsApi = 1; return (long)bits; } }
+            catch (EntryPointNotFoundException) { reasonsApi = 2; }
+            catch (Exception) { }
+        }
+        if (reasonsApi == 2)
+        {
+            try { if (NvThrottleReasons(device, out bits) == 0) return (long)bits; }
+            catch (Exception) { reasonsApi = 3; }
+        }
+        return -1;
+    }
+
+    // Keeps the graphics clock from falling below a fraction of its maximum (it can still go up
+    // to the maximum). Needs administrator rights; many laptop cards refuse it ("not supported").
+    public static string Lock(double floorFraction)
+    {
+        if (!Open()) return "no NVML: " + Error;
+        uint max;
+        int result;
+        try { result = NvMaxClock(device, 0, out max); } catch (Exception e) { return e.GetType().Name; }
+        if (result != 0 || max == 0) return "maximum clock unknown (" + result + ")";
+        uint floor = (uint)(max * floorFraction);
+        try { result = NvLock(device, floor, max); } catch (Exception e) { return e.GetType().Name; }
+        if (result == 0) return "ok " + floor + "-" + max + " MHz";
+        if (result == 3) return "not supported by this card";
+        if (result == 4) return "no permission";
+        return "refused (" + result + ")";
+    }
+
+    public static int Unlock()
+    {
+        if (!Open()) return -1;
+        try { return NvUnlock(device); } catch (Exception) { return -2; }
+    }
+}
+
+'@
+
+# Compiles the NVML reader once. $false (and graphics readings off) if this PC can't load it.
+function Use-Gpu {
+    if ($script:GpuState -ne 0) { return ($script:GpuState -gt 0) }
+    try {
+        if (-not ('NfGpu' -as [type])) { Add-Type -TypeDefinition $GpuNative -Language CSharp }
+        if ([NfGpu]::Open()) { $script:GpuState = 1 }
+        else { $script:GpuState = -1; Write-Log ('graphics card readings off: ' + [NfGpu]::Error) }
+    } catch {
+        $script:GpuState = -1
+        Write-Log ('graphics card readings off: ' + $_.Exception.Message)
+    }
+    return ($script:GpuState -gt 0)
 }
 
 function Use-Native {
@@ -431,7 +585,7 @@ function Read-RtssGame {
 
 # Graphics card load, memory, temperature and clock from the NVIDIA driver's own tool, as seven
 # comma-separated values (empty where the driver does not report one).
-function Read-Gpu {
+function Read-GpuSmi {
     $empty = ',,,,,,'
     try {
         $ErrorActionPreference = 'Continue'
@@ -463,7 +617,7 @@ function Read-Gpu {
 # Processor speed (percent of its nominal clock: it falls when the laptop throttles for heat or
 # power) and how busy it is, as two comma-separated values.
 function Read-Cpu {
-    if ($script:CpuState -lt 0) { return ',' }
+    if ($script:CpuState -lt 0) { return @(-1, -1) }
     try {
         if ($script:CpuState -eq 0) {
             $script:CpuSpeed = New-Object System.Diagnostics.PerformanceCounter('Processor Information', '% Processor Performance', '_Total')
@@ -471,13 +625,177 @@ function Read-Cpu {
             [void]$script:CpuSpeed.NextValue()
             [void]$script:CpuBusy.NextValue()
             $script:CpuState = 1
-            return ','
+            return @(-1, -1)
         }
-        return ('{0:F0},{1:F0}' -f $script:CpuSpeed.NextValue(), $script:CpuBusy.NextValue())
+        return @([int][Math]::Round($script:CpuSpeed.NextValue()), [int][Math]::Round($script:CpuBusy.NextValue()))
     } catch {
         $script:CpuState = -1
-        return ','
+        return @(-1, -1)
     }
+}
+
+# Runs a program without letting its error output stop this script. Returns @(exit code, output).
+function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { [string]$_ })
+    $code = $LASTEXITCODE
+    return @($code, ($lines -join "`n"))
+}
+
+function Get-ActiveScheme {
+    $result = Invoke-Quiet 'powercfg.exe' @('/getactivescheme')
+    $match = [regex]::Match([string]$result[1], '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+    if ($match.Success) { return $match.Value }
+    return $null
+}
+
+# A processor setting's value on mains power, or $null. powercfg's labels are in the Windows
+# language, but the last two hexadecimal numbers it prints are always the mains and battery values.
+function Get-ProcessorValue([string]$Scheme, [string]$Setting) {
+    $result = Invoke-Quiet 'powercfg.exe' @('/query', $Scheme, $ProcessorSub, $Setting)
+    if ($result[0] -ne 0) { return $null }
+    $found = [regex]::Matches([string]$result[1], ':\s*0x([0-9a-fA-F]{8})')
+    if ($found.Count -lt 2) { return $null }
+    return [Convert]::ToInt32($found[$found.Count - 2].Groups[1].Value, 16)
+}
+
+function Set-ProcessorValue([string]$Scheme, [string]$Setting, [int]$Value) {
+    $result = Invoke-Quiet 'powercfg.exe' @('/setacvalueindex', $Scheme, $ProcessorSub, $Setting, [string]$Value)
+    return ($result[0] -eq 0)
+}
+
+function Save-Lock($Record) {
+    if (-not (Test-Path $Home2)) { New-Item -ItemType Directory -Path $Home2 -Force | Out-Null }
+    $Record | ConvertTo-Json -Depth 4 | Set-Content -Path $LockPath -Encoding UTF8
+}
+
+function Enable-SteadyClocks {
+    $scheme = Get-ActiveScheme
+    $saved = [ordered]@{}
+    if ($scheme) {
+        foreach ($setting in $ProcessorSettings.Keys) {
+            $old = Get-ProcessorValue $scheme $setting
+            if (($null -ne $old) -and ($old -ne [int]$ProcessorSettings[$setting][0])) { $saved[$setting] = $old }
+        }
+    }
+    # what will change is written down before it changes, so it can always be put back
+    $record = [ordered]@{ scheme = $scheme; power = $saved; gpu = [bool]$LockGpuClocks; time = (Get-Date -Format 's') }
+    Save-Lock $record
+    $notes = @()
+    foreach ($setting in @($saved.Keys)) {
+        $want = [int]$ProcessorSettings[$setting][0]
+        if (Set-ProcessorValue $scheme $setting $want) { $notes += ('{0} {1} -> {2}' -f $ProcessorSettings[$setting][1], $saved[$setting], $want) }
+    }
+    if ($saved.Count -gt 0) { [void](Invoke-Quiet 'powercfg.exe' @('/setactive', $scheme)) }
+    if ($scheme -and ($saved.Count -eq 0)) { $notes += 'power plan already at full performance' }
+    if (-not $scheme) { $notes += 'power plan not found' }
+    if ($LockGpuClocks) {
+        if (Use-Gpu) { $notes += ('graphics clock floor: ' + [NfGpu]::Lock($GpuFloor)) }
+        else { $notes += 'graphics clock floor: NVML not available' }
+    }
+    Write-Log ('steady clocks on: ' + ($notes -join '; '))
+}
+
+function Disable-SteadyClocks([string]$Why) {
+    $notes = @()
+    $record = $null
+    if (Test-Path $LockPath) {
+        try { $record = Get-Content -Path $LockPath -Raw | ConvertFrom-Json } catch { }
+    }
+    if ($record -and $record.scheme -and $record.power) {
+        $count = 0
+        foreach ($property in @($record.power.PSObject.Properties)) {
+            if (Set-ProcessorValue ([string]$record.scheme) $property.Name ([int]$property.Value)) { $count++ }
+        }
+        if ($count -gt 0) {
+            if ((Get-ActiveScheme) -eq [string]$record.scheme) { [void](Invoke-Quiet 'powercfg.exe' @('/setactive', [string]$record.scheme)) }
+            $notes += ('{0} power plan settings put back' -f $count)
+        }
+    }
+    if ($record -and $record.gpu -and (Use-Gpu)) {
+        if ([NfGpu]::Unlock() -eq 0) { $notes += 'graphics clock floor removed' }
+    }
+    Remove-Item -Path $LockPath -Force -ErrorAction SilentlyContinue
+    $text = 'steady clocks off (' + $Why + ')'
+    if ($notes.Count -gt 0) { $text = $text + ': ' + ($notes -join '; ') }
+    Write-Log $text
+}
+
+# What NVML says is holding the graphics clock down (bits from nvmlClocksEventReasons).
+function Format-ClockLimits([long]$Bits) {
+    if ($Bits -lt 0) { return 'unknown' }
+    $names = @()
+    if ($Bits -band 0x1) { $names += 'idle power saving' }
+    if ($Bits -band 0x4) { $names += 'power limit' }
+    if ($Bits -band 0x20) { $names += 'heat' }
+    if ($Bits -band 0x40) { $names += 'heat (hardware)' }
+    if ($Bits -band 0x8) { $names += 'hardware slowdown' }
+    if ($Bits -band 0x80) { $names += 'power brake' }
+    if ($names.Count -eq 0) { return 'nothing' }
+    return ($names -join ' + ')
+}
+
+function Get-Cell($Value, [string]$Format) {
+    if (($null -eq $Value) -or ($Value -lt 0)) { return '' }
+    return ($Format -f $Value)
+}
+
+function New-Window {
+    return @{ low = -1.0; last = -1.0; frame = 0.0; exe = ''; game = $false; slow = 0; samples = 0
+        util = -1; memUsed = -1; memTotal = -1; temp = -1; clockMin = -1; clockMax = -1; enc = -1; dec = -1
+        power = -1; pstate = -1; reasons = [long]-1; gpuSamples = 0; cpuSpeedMin = -1 }
+}
+
+function Add-GpuSample($W, $G) {
+    if ($G[0] -gt $W.util) { $W.util = $G[0] }
+    if ($G[1] -ge 0) { $W.memUsed = $G[1] }
+    if ($G[2] -ge 0) { $W.memTotal = $G[2] }
+    if ($G[3] -gt $W.temp) { $W.temp = $G[3] }
+    if ($G[4] -ge 0) {
+        if (($W.clockMin -lt 0) -or ($G[4] -lt $W.clockMin)) { $W.clockMin = $G[4] }
+        if ($G[4] -gt $W.clockMax) { $W.clockMax = $G[4] }
+    }
+    if ($G[5] -gt $W.enc) { $W.enc = $G[5] }
+    if ($G[6] -gt $W.dec) { $W.dec = $G[6] }
+    if ($G[7] -gt $W.power) { $W.power = $G[7] }
+    if ($G[8] -gt $W.pstate) { $W.pstate = $G[8] }
+    if ($G[9] -ge 0) {
+        if ($W.reasons -lt 0) { $W.reasons = [long]0 }
+        $W.reasons = $W.reasons -bor [long]$G[9]
+    }
+    $W.gpuSamples = $W.gpuSamples + 1
+}
+
+# Folds one 3-second window into the minute's totals (same fields).
+function Add-Window($M, $W) {
+    if (($W.low -ge 0) -and (($M.low -lt 0) -or ($W.low -lt $M.low))) { $M.low = $W.low; $M.exe = $W.exe }
+    $M.slow = $M.slow + $W.slow
+    $M.samples = $M.samples + $W.samples
+    if ($W.game) { $M.game = $true }
+    if (($W.clockMin -ge 0) -and (($M.clockMin -lt 0) -or ($W.clockMin -lt $M.clockMin))) { $M.clockMin = $W.clockMin }
+    if ($W.clockMax -gt $M.clockMax) { $M.clockMax = $W.clockMax }
+    if ($W.temp -gt $M.temp) { $M.temp = $W.temp }
+    if ($W.pstate -gt $M.pstate) { $M.pstate = $W.pstate }
+    if ($W.util -gt $M.util) { $M.util = $W.util }
+    if ($W.memUsed -gt $M.memUsed) { $M.memUsed = $W.memUsed }
+    if ($W.memTotal -gt $M.memTotal) { $M.memTotal = $W.memTotal }
+    if ($W.reasons -ge 0) {
+        if ($M.reasons -lt 0) { $M.reasons = [long]0 }
+        $M.reasons = $M.reasons -bor $W.reasons
+    }
+    if (($W.cpuSpeedMin -ge 0) -and (($M.cpuSpeedMin -lt 0) -or ($W.cpuSpeedMin -lt $M.cpuSpeedMin))) { $M.cpuSpeedMin = $W.cpuSpeedMin }
+}
+
+function Format-Minute($M, [bool]$Steady) {
+    $parts = @()
+    if ($M.clockMin -ge 0) { $parts += ('graphics {0}-{1} MHz' -f $M.clockMin, $M.clockMax) }
+    if ($M.pstate -ge 0) { $parts += ('P{0}' -f $M.pstate) }
+    if ($M.temp -ge 0) { $parts += ('up to {0} C' -f $M.temp) }
+    if ($M.memTotal -gt 0) { $parts += ('memory {0:N1} of {1:N1} GB' -f ($M.memUsed / 1024.0), ($M.memTotal / 1024.0)) }
+    if ($M.reasons -ge 0) { $parts += ('held back by ' + (Format-ClockLimits $M.reasons)) }
+    if ($M.cpuSpeedMin -ge 0) { $parts += ('processor speed down to {0}%' -f $M.cpuSpeedMin) }
+    $parts += ('steady clocks ' + $(if ($Steady) { 'on' } else { 'off' }))
+    return ($parts -join ', ')
 }
 
 function Get-RtssLimit([string]$RtssDir) {
@@ -610,6 +928,10 @@ function Invoke-Uninstall {
     Stop-Watcher
     Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue
     Remove-WatcherTask
+    if (Test-Path $LockPath) {
+        Disable-SteadyClocks 'uninstall'
+        Say 'Power plan and graphics clock put back.'
+    }
     $state = Read-State
     if ($state) {
         if ($state.configPath -and (Test-Path $state.configPath)) {
@@ -656,6 +978,7 @@ function Invoke-Status {
         if (($process.CommandLine -match 'NightfallSmooth\.ps1') -and ($process.CommandLine -match '-Mode\s+watch')) { $watching = $true }
     }
     Say ('Watcher running now: ' + $watching)
+    Say ('Steady clocks on now: ' + (Test-Path $LockPath))
     Say ('Host running now: ' + (Test-HostRunning))
     Use-Native
     foreach ($entry in [NfNative]::Displays()) {
@@ -742,9 +1065,20 @@ function Invoke-Watch {
     if (-not $created) { return }
     Use-Native
     Write-Log 'watcher started'
+    # steady clocks left on by a watcher that was stopped mid-game: put them back first
+    if (Test-Path $LockPath) { Disable-SteadyClocks 'left on by an earlier run' }
+    # the graphics card is only read while a game or stream runs (opening NVML would keep a laptop's
+    # NVIDIA chip awake on the desktop)
+    $gpuReady = $false
+    $gpuTried = $false
+    $active = $false
     $retryAfter = @{}
     $rtss = Find-Rtss
     $config = Find-HostConfig
+    $capFps = 0.0
+    if ($rtss) {
+        try { $limitNow = Get-RtssLimit $rtss; if ($limitNow[1] -gt 0) { $capFps = $limitNow[0] / [double]$limitNow[1] } } catch { }
+    }
     $udp = New-Object System.Net.Sockets.UdpClient 0
     $udp.Client.Blocking = $false
     # Windows reports an unreachable headset as an error on the next receive; ignore those.
@@ -758,59 +1092,92 @@ function Invoke-Watch {
     $lastReport = [datetime]::MinValue
     $lastDecision = Get-Date
     $lastFrames = Get-Date
-    $lastHostRate = 0
     $pending = 0.0
     $lastMeasuredLogged = 0.0
     $prevCounters = $null
-    $lastGpu = [datetime]::MinValue
-    $minuteGameLow = -1.0
-    $minuteExe = ''
+    $lastSmi = [datetime]::MinValue
+    $lastProcessCheck = [datetime]::MinValue
+    $gameProcess = $false
+    $lastVideoCheck = [datetime]::MinValue
+    $lastVideoTotal = -1
+    $lastVideoSeen = [datetime]::MinValue
+    $steadyOn = $false
+    $steadyUntil = [datetime]::MinValue
+    $minute = New-Window
+    $minuteStart = Get-Date
     $first = $null; $latest = $null
     $lossFirst = $null
     $endpoint = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any), 0
-    $buffer = New-Object byte[] 512
     while ($true) {
         try {
-            if (-not (Test-HostRunning)) { Start-Sleep -Seconds 10; continue }
+            $hostUp = Test-HostRunning
             $now = Get-Date
-            # 1. the stream monitor's refresh rate: once each time a stream monitor appears, at
-            # most $MaxMonitorHz. If Windows does not keep the mode it is left alone until the
-            # monitor comes back: changing display modes during play is itself a big hitch.
-            $displays = @(Get-StreamDisplays)
-            $present = @{}
-            foreach ($display in $displays) {
-                $name = $display.Name
-                $present[$name] = $true
-                if ($retryAfter.ContainsKey($name)) { continue }
-                $retryAfter[$name] = $true
-                $cur = [NfNative]::CurrentRefresh($name)
-                $best = [NfNative]::HighestRefresh($name, $MaxMonitorHz)
-                if (($best -gt 0) -and ($cur -gt 0) -and ($cur -ne $best)) {
-                    $result = [NfNative]::SetRefresh($name, $best)
-                    if ($result -eq 0) { Write-Log ("stream monitor $name set from $cur Hz to $best Hz (once)") }
-                    else { Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); leaving it at $cur Hz") }
+            $displays = @()
+            if ($hostUp) {
+                # 1. the stream monitor's refresh rate: once each time a stream monitor appears, at
+                # most $MaxMonitorHz. If Windows does not keep the mode it is left alone until the
+                # monitor comes back: changing display modes during play is itself a big hitch.
+                $displays = @(Get-StreamDisplays)
+                $present = @{}
+                foreach ($display in $displays) {
+                    $name = $display.Name
+                    $present[$name] = $true
+                    if ($retryAfter.ContainsKey($name)) { continue }
+                    $retryAfter[$name] = $true
+                    $cur = [NfNative]::CurrentRefresh($name)
+                    $best = [NfNative]::HighestRefresh($name, $MaxMonitorHz)
+                    if (($best -gt 0) -and ($cur -gt 0) -and ($cur -ne $best)) {
+                        $result = [NfNative]::SetRefresh($name, $best)
+                        if ($result -eq 0) { Write-Log ("stream monitor $name set from $cur Hz to $best Hz (once)") }
+                        else { Write-Log ("stream monitor ${name}: could not set $best Hz (Windows code $result); leaving it at $cur Hz") }
+                    }
+                }
+                foreach ($gone in @($retryAfter.Keys | Where-Object { -not $present.ContainsKey($_) })) { $retryAfter.Remove($gone) }
+                # 2. ask the headset for its timing reports
+                if (($now - $lastAddressCheck).TotalSeconds -ge 10) { $address = Get-HeadsetAddress; $lastAddressCheck = $now }
+                if ($address -and (($now - $lastHello).TotalSeconds -ge 1)) {
+                    try { [void]$udp.Send($hello, $hello.Length, $address, $HeadsetPort) } catch { }
+                    $lastHello = $now
                 }
             }
-            foreach ($gone in @($retryAfter.Keys | Where-Object { -not $present.ContainsKey($_) })) { $retryAfter.Remove($gone) }
-            # 2. the headset's reports
-            if (($now - $lastAddressCheck).TotalSeconds -ge 10) { $address = Get-HeadsetAddress; $lastAddressCheck = $now }
-            if ($address -and (($now - $lastHello).TotalSeconds -ge 1)) {
-                try { [void]$udp.Send($hello, $hello.Length, $address, $HeadsetPort) } catch { }
-                $lastHello = $now
+            # video flowing to a headset: Meteor's frame total moves (it logs it every 10 s)
+            if ($hostUp -and (($now - $lastVideoCheck).TotalSeconds -ge 10)) {
+                $lastVideoCheck = $now
+                $totals = Get-StreamLoss
+                if (($null -ne $totals) -and ($totals[0] -ne $lastVideoTotal)) {
+                    if ($lastVideoTotal -ge 0) { $lastVideoSeen = $now }
+                    $lastVideoTotal = $totals[0]
+                }
             }
+            # the game by name, in case RivaTuner is not running (names only: the game is not touched)
+            if (($now - $lastProcessCheck).TotalSeconds -ge 15) {
+                $lastProcessCheck = $now
+                $gameProcess = [bool](@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $GamePattern }).Count)
+            }
+            if ($active -and (-not $gpuTried)) { $gpuTried = $true; $gpuReady = Use-Gpu }
+            # 3 seconds of listening: headset reports, the game's frame rate twice a second,
+            # the graphics card once a second
+            $win = New-Window
             $deadline = (Get-Date).AddSeconds(3)
-            $winLow = -1.0; $winLast = -1.0; $winFrame = 0.0; $winExe = ''
             $nextGame = Get-Date
+            $nextGpu = Get-Date
             while ((Get-Date) -lt $deadline) {
                 $got = $false
                 if ((Get-Date) -ge $nextGame) {
                     $nextGame = (Get-Date).AddMilliseconds(500)
                     $game = Read-RtssGame
                     if ($null -ne $game) {
-                        $winExe = $game[0]; $winLast = $game[1]
-                        if (($winLow -lt 0) -or ($game[1] -lt $winLow)) { $winLow = $game[1] }
-                        if ($game[2] -gt $winFrame) { $winFrame = $game[2] }
+                        $win.exe = $game[0]; $win.last = $game[1]
+                        if (($win.low -lt 0) -or ($game[1] -lt $win.low)) { $win.low = $game[1] }
+                        if ($game[2] -gt $win.frame) { $win.frame = $game[2] }
+                        if ($game[0] -match $GamePattern) { $win.game = $true }
+                        $win.samples = $win.samples + 1
+                        if (($capFps -gt 0) -and ($game[1] -lt ($capFps - 1.5))) { $win.slow = $win.slow + 1 }
                     }
+                }
+                if ($active -and $gpuReady -and ((Get-Date) -ge $nextGpu)) {
+                    $nextGpu = (Get-Date).AddSeconds(1)
+                    try { Add-GpuSample $win ([NfGpu]::Sample()) } catch { }
                 }
                 while ($udp.Available -gt 0) {
                     try { $data = $udp.Receive([ref]$endpoint) } catch { break }
@@ -831,34 +1198,76 @@ function Invoke-Watch {
                 }
                 if (-not $got) { Start-Sleep -Milliseconds 100 }
             }
+            if ($gameProcess) { $win.game = $true }
             $now = Get-Date
             $reporting = ($now - $lastReport).TotalSeconds -lt 5
-            # 2b. the flight recorder: one line every 3 s while the headset reports
+            $streaming = $hostUp -and ($reporting -or (($now - $lastVideoSeen).TotalSeconds -lt 30))
+            $active = $win.game -or $streaming
+            # 3. steady clocks while the game or a stream runs; off a minute after both stop
+            if ($SteadyClocks -and ($win.game -or $streaming)) {
+                $steadyUntil = $now.AddSeconds(60)
+                if (-not $steadyOn) { $steadyOn = $true; Enable-SteadyClocks }
+            } elseif ($steadyOn -and ($now -gt $steadyUntil)) {
+                $steadyOn = $false
+                Disable-SteadyClocks 'game and stream ended'
+            }
+            # 4. the flight recorder: one line every 3 s while the headset reports or the game runs
             try {
-                if ($reporting -and ($null -ne $latest)) {
+                if ($reporting -or $win.game) {
+                    if ($gpuTried -and (-not $gpuReady) -and (($now - $lastSmi).TotalSeconds -ge 15)) {
+                        $lastSmi = $now
+                        $smi = @(([string](Read-GpuSmi)) -split ',')
+                        $values = New-Object 'long[]' 10
+                        for ($i = 0; $i -lt 10; $i++) {
+                            $values[$i] = -1
+                            $number = 0.0
+                            if (($i -lt $smi.Count) -and [double]::TryParse($smi[$i], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { $values[$i] = [long][Math]::Round($number) }
+                        }
+                        Add-GpuSample $win $values
+                    }
+                    $cpu = Read-Cpu
+                    $win.cpuSpeedMin = $cpu[0]
                     $refreshesNow = ''; $lostNow = ''
-                    if (($null -ne $prevCounters) -and ($latest[0] -ge $prevCounters[0])) {
-                        $refreshesNow = $latest[2] - $prevCounters[2]
-                        $lostNow = $refreshesNow - ($latest[0] - $prevCounters[0])
+                    if ($reporting -and ($null -ne $latest)) {
+                        if (($null -ne $prevCounters) -and ($latest[0] -ge $prevCounters[0])) {
+                            $refreshesNow = $latest[2] - $prevCounters[2]
+                            $lostNow = $refreshesNow - ($latest[0] - $prevCounters[0])
+                        }
+                        $prevCounters = $latest
+                    } else { $prevCounters = $null }
+                    $hz = ''
+                    if ($reporting) { $hz = ('{0:F0}' -f $clock.Nominal) }
+                    $limits = ''
+                    if ($win.reasons -ge 0) { $limits = Format-ClockLimits $win.reasons }
+                    $cells = @(
+                        (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),
+                        $(if ($streaming) { '1' } else { '0' }),
+                        $hz, $refreshesNow, $lostNow,
+                        ($win.exe -replace ',', ' '),
+                        (Get-Cell $win.low '{0:F1}'), (Get-Cell $win.last '{0:F1}'), (Get-Cell $win.frame '{0:F1}'),
+                        (Get-Cell $capFps '{0:F3}'),
+                        (Get-Cell $win.util '{0}'), (Get-Cell $win.memUsed '{0}'), (Get-Cell $win.memTotal '{0}'),
+                        (Get-Cell $win.temp '{0}'), (Get-Cell $win.clockMin '{0}'), (Get-Cell $win.clockMax '{0}'),
+                        (Get-Cell $win.enc '{0}'), (Get-Cell $win.dec '{0}'), (Get-Cell $win.power '{0}'),
+                        (Get-Cell $win.pstate 'P{0}'), $limits,
+                        (Get-Cell $cpu[0] '{0}'), (Get-Cell $cpu[1] '{0}'),
+                        $(if ($steadyOn) { '1' } else { '0' })
+                    )
+                    # a file from an older version has other columns: start a new one
+                    if (Test-Path $DetailPath) {
+                        $top = Get-Content -Path $DetailPath -TotalCount 1
+                        if ((([string]$top).TrimStart([char]0xFEFF)) -ne $DetailHeader) { Move-Item $DetailPath ($DetailPath + '.old') -Force }
                     }
-                    $prevCounters = $latest
-                    $gameText = ',,,'
-                    if ($winLow -ge 0) {
-                        if (($minuteGameLow -lt 0) -or ($winLow -lt $minuteGameLow)) { $minuteGameLow = $winLow }
-                        $minuteExe = $winExe
-                        $gameText = ('{0},{1:F1},{2:F1},{3:F1}' -f $winExe, $winLow, $winLast, $winFrame)
-                    }
-                    $gpuNow = ',,,,,,'
-                    if (($now - $lastGpu).TotalSeconds -ge 15) { $gpuNow = Read-Gpu; $lastGpu = $now }
-                    $cpuNow = Read-Cpu
                     if ((Test-Path $DetailPath) -and ((Get-Item $DetailPath).Length -gt 4mb)) { Move-Item $DetailPath ($DetailPath + '.old') -Force }
                     if (-not (Test-Path $DetailPath)) { Set-Content -Path $DetailPath -Value $DetailHeader -Encoding UTF8 }
-                    $detail = ('{0},{1:F0},{2},{3},{4},{5},{6}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $clock.Nominal, $refreshesNow, $lostNow, $gameText, $gpuNow, $cpuNow)
-                    Add-Content -Path $DetailPath -Value $detail -Encoding UTF8
+                    Add-Content -Path $DetailPath -Value ($cells -join ',') -Encoding UTF8
+                    Add-Window $minute $win
                 } else { $prevCounters = $null }
-            } catch { }
-            # 3. the frame limit
-            if ($rtss -and (($now - $lastDecision).TotalSeconds -ge 30)) {
+            } catch {
+                if (-not $script:RecorderErrorLogged) { $script:RecorderErrorLogged = $true; Write-Log ('recorder error: ' + $_.Exception.Message) }
+            }
+            # 5. the frame limit, while the host runs
+            if ($hostUp -and $rtss -and (($now - $lastDecision).TotalSeconds -ge 30)) {
                 $lastDecision = $now
                 $target = 0.0
                 $why = ''
@@ -894,39 +1303,56 @@ function Invoke-Watch {
                     $limit = [int][Math]::Round($target * 1000)
                     $current = Get-RtssLimit $rtss
                     $currentFps = $current[0] / [double]$current[1]
+                    $capFps = $currentFps
                     if ([Math]::Abs($limit / 1000.0 - $currentFps) -ge 0.004) {
                         # change only when the new value has held for two decisions, except a new stream rate
                         $rateChange = [Math]::Abs($limit / 1000.0 - $currentFps) -gt 0.5
                         if ($rateChange -or ([Math]::Abs($pending - $limit) -lt 3)) {
                             Set-RtssLimit $rtss $limit 1000
+                            $capFps = $limit / 1000.0
                             Write-Log ('frame limit {0:N3} -> {1:N3} fps ({2})' -f $currentFps, ($limit / 1000.0), $why)
                             $pending = 0.0
                         } else { $pending = $limit }
                     } else { $pending = 0.0 }
                 }
             }
-            # 4. the frame report, every minute while the headset reports
-            if ($reporting -and $first -and $latest -and (($now - $lastFrames).TotalSeconds -ge 60)) {
-                $refreshes = $latest[2] - $first[2]
-                $arrived = $latest[0] - $first[0]
-                if ($refreshes -gt 0) {
-                    $minutes = ($now - $lastFrames).TotalMinutes
-                    $missing = [Math]::Max(0, $refreshes - $arrived)
-                    $loss = Get-StreamLoss
-                    $lossText = 'network: unknown'
-                    if (($null -ne $loss) -and ($null -ne $lossFirst)) {
-                        $lostPackets = $loss[2] - $lossFirst[2]; $badFrames = $loss[1] - $lossFirst[1]
-                        if (($lostPackets -lt 0) -or ($badFrames -lt 0)) { $lossText = 'network: counters restarted' }
-                        elseif (($lostPackets -eq 0) -and ($badFrames -eq 0)) { $lossText = 'network lost nothing, so missing frames came from the game or PC' }
-                        else { $lossText = ('network lost {0} packets ({1} damaged frames)' -f $lostPackets, $badFrames) }
+            # 6. the frame report, once a minute: while streaming, frames the headset never got;
+            # while only the game runs, how often it fell below the limit. Both with what the
+            # graphics card and processor were doing.
+            if (($now - $lastFrames).TotalSeconds -ge 60) {
+                $line = $null
+                if ($reporting -and $first -and $latest) {
+                    $refreshes = $latest[2] - $first[2]
+                    $arrived = $latest[0] - $first[0]
+                    if ($refreshes -gt 0) {
+                        $minutes = ($now - $lastFrames).TotalMinutes
+                        $missing = [Math]::Max(0, $refreshes - $arrived)
+                        $loss = Get-StreamLoss
+                        $lossText = 'network: unknown'
+                        if (($null -ne $loss) -and ($null -ne $lossFirst)) {
+                            $lostPackets = $loss[2] - $lossFirst[2]; $badFrames = $loss[1] - $lossFirst[1]
+                            if (($lostPackets -lt 0) -or ($badFrames -lt 0)) { $lossText = 'network: counters restarted' }
+                            elseif (($lostPackets -eq 0) -and ($badFrames -eq 0)) { $lossText = 'network lost nothing' }
+                            else { $lossText = ('network lost {0} packets ({1} damaged frames)' -f $lostPackets, $badFrames) }
+                        }
+                        $line = ('{0}  {1:N0} Hz  missing {2:N0}/min  held {3:N0}%  limit {4:N3}  {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $clock.Nominal, ($missing / $minutes), (100.0 * ($latest[1] - $first[1]) / [Math]::Max(1, $arrived)), $capFps, $lossText)
                     }
-                    $line = ('{0}  {1:N0} Hz  missing {2:N0}/min  held {3:N0}%  limit {4:N3}  {5}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $clock.Nominal, ($missing / $minutes), (100.0 * ($latest[1] - $first[1]) / [Math]::Max(1, $arrived)), ((Get-RtssLimit $rtss)[0] / 1000.0), $lossText)
-                    if ($minuteGameLow -ge 0) { $line = $line + ('  | game lowest second {0:N0} fps ({1})' -f $minuteGameLow, $minuteExe) }
+                    $first = $latest; $lossFirst = Get-StreamLoss
+                } elseif ($minute.game) {
+                    $line = ('{0}  game only (no stream)  limit {1:N3}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm'), $capFps)
+                }
+                if ($null -ne $line) {
+                    if ($minute.low -ge 0) {
+                        $slowPct = 0.0
+                        if ($minute.samples -gt 0) { $slowPct = 100.0 * $minute.slow / $minute.samples }
+                        $line = $line + ('  | game lowest second {0:N0} fps, below the limit {1:N0}% of the time ({2})' -f $minute.low, $slowPct, $minute.exe)
+                    }
+                    $line = $line + '  | ' + (Format-Minute $minute $steadyOn)
                     if ((Test-Path $FramesPath) -and ((Get-Item $FramesPath).Length -gt 500kb)) { Move-Item $FramesPath ($FramesPath + '.old') -Force }
                     Add-Content -Path $FramesPath -Value $line -Encoding UTF8
                 }
-                $first = $latest; $lossFirst = Get-StreamLoss; $lastFrames = $now
-                $minuteGameLow = -1.0
+                $lastFrames = $now
+                $minute = New-Window
             }
         } catch {
             Write-Log ('watcher error: ' + $_.Exception.Message)

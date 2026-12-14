@@ -177,17 +177,23 @@ STUTTER CHECK
   tells the game dipping apart from the PC's capture step dropping frames.
 
   IF THE GAME DIPS BELOW 72 EVEN THOUGH IT CAN DO 80-100
-    - A frame-rate counter shows an average. Holding 72 needs EVERY frame done
-      inside 13.9 ms; a few slow frames a minute are invisible in the counter
-      and each one is a repeated frame in the headset.
-    - While streaming, the same graphics card also captures and encodes the
-      video, and Nightfall Meteor keeps its 3D depth models loaded (about
-      0.6 GB of graphics memory) and decodes the stream for them. If you play
-      flat games, quit Meteor and start it with "Start Meteor without 3D.cmd".
-    - Call of Duty: set VRAM Scale Target to 70 on a 6 GB card, On-Demand
-      Texture Streaming to Minimal, the Gameplay frame rate limit well above
-      the stream rate (RivaTuner does the limiting) and the Menu frame rate
-      limit to at least the stream rate (menus default to 60).
+    Under a frame cap the processor and graphics card are partly idle, and a
+    laptop lowers their clocks to save power. The next busy moment arrives
+    before they climb back, frames run late, and the game falls below a cap it
+    beats easily uncapped. The helper now stops that ("steady clocks"): while
+    you stream or play Call of Duty it sets the power plan to full performance
+    and gives the graphics clock a floor, and puts both back a minute after you
+    stop. Also, once:
+      - Call of Duty > Graphics: NVIDIA Reflex Low Latency = On + Boost
+        (keeps the graphics clock up; this is NVIDIA's own setting)
+      - NVIDIA Control Panel > Manage 3D settings > Program Settings > Call of
+        Duty > Power management mode = Prefer maximum performance
+      - Windows Settings > System > Power: Best performance, laptop plugged in,
+        and your laptop maker's Performance / Turbo mode
+    The frame report (frames.txt) now also shows, every minute, the graphics
+    clock range, what held it back (power saving, power limit, heat), the
+    lowest processor speed, and how often the game was below the limit - with
+    or without a stream.
 
 
 SUPPORT THIS WORK

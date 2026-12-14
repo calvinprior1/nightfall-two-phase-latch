@@ -298,6 +298,27 @@ source is the next step for a public release.
   with no depth subscriber (inference only runs with one). On a 6 GB card that is a real share.
   `Start Meteor without 3D.cmd` launches with `--no-depth`.
 
+### 8.2c Steady clocks (14 Dec, afternoon)
+- Symptom: the game beats the cap uncapped (80-100 fps) but falls below 72 when capped, with or
+  without a stream. Known laptop behaviour: under a cap the GPU/CPU sit partly idle, DVFS lowers
+  clocks / parks cores, and a busy frame arrives before they ramp back.
+- `Enable-SteadyClocks` (while CoD runs - RTSS app name or process name `$GamePattern` - or video is
+  flowing per Meteor's `video tap` totals, or NFPH1 reports arrive): on the active power scheme,
+  mains values of PERFEPP and PERFEPP1 -> 0 and CPMINCORES -> 100 (old values written to
+  `clocklock.json` first), `powercfg /setactive`; GPU floor via NVML `nvmlDeviceSetGpuLockedClocks`
+  at 0.6 x `nvmlDeviceGetMaxClockInfo(GRAPHICS)` up to the max (many laptop GPUs return
+  NOT_SUPPORTED: logged, harmless). `Disable-SteadyClocks` 60 s after both stop, at watcher start if
+  `clocklock.json` exists (crash recovery), and in uninstall.
+- NVML is P/Invoked in-process (`NfGpu`, its own `Add-Type`, so a failure only turns readings off;
+  compiled here with `mcs -langversion:5`). It is opened only once a game/stream is active, so a
+  laptop's dGPU can still sleep on the desktop. `nvidia-smi` stays as the fallback reader.
+- Recorder now runs while the game runs even with no stream, samples NVML every second (clock
+  min/max, pstate, power, temperature, `nvmlDeviceGetCurrentClocksEventReasons` bits, falling back to
+  the deprecated throttle-reasons call) and CPU `% Processor Performance`. `detail.csv` has new
+  columns (an old-format file is moved to `detail.csv.old`). frames.txt gets a per-minute
+  summary in both cases.
+- Not run on Windows yet (no PowerShell here); brace/quote balance and every called function checked.
+
 ### 8.3 Not done (bigger projects, deliberately left out)
 From-source CI build, multiplayer couch, room scanned to the real space.
 
