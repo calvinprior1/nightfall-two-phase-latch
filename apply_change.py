@@ -284,3 +284,157 @@ swap(BASE + "mediacodec_native.cpp",
      "                g_pick_permille.store((in[6]-'0')*100+(in[7]-'0')*10+(in[8]-'0'));\n"
      "            if(got>=7 && std::memcmp(in,\"NFFLIP\",6)==0")
 print("Direct two-phase rule applied.")
+
+# ---------------------------------------------------------------------------
+# 12. Adaptive pacing. With nothing late, outputs still go straight through
+# (no added delay). When a second output arrives before the poll has shown the
+# first, which happens right after a stall when late frames come in bunched,
+# it is queued instead of overwriting the first. The queue is shown one output
+# per poll, so the bunched frames play in order instead of one being skipped.
+# A queued output also fills the next poll that would otherwise repeat a frame.
+# It drains back to no delay: with two queued, one is skipped every third poll;
+# with one queued for half a second, it is shown and the queue closes. At most
+# two outputs (two refreshes) are ever queued.
+# On by default; NightfallStream.set_adaptive_pacing(false) or NFADAPT0 over the
+# timing socket switch it off (then the build behaves exactly like build 13).
+# ---------------------------------------------------------------------------
+swap(BASE + "mediacodec_native.h",
+     "    bool two_phase_deferred_ = false;\n",
+     "    bool two_phase_deferred_ = false;\n"
+     "    std::deque<OutputEvent> adaptive_fifo_;\n"
+     "    int adaptive_direct_since_tick_ = 0;\n"
+     "    bool adaptive_held_since_tick_ = false;\n"
+     "    int adaptive_ticks_ = 0;\n"
+     "    bool adaptive_open_ = false;\n")
+swap(BASE + "mediacodec_native.h",
+     "class AndroidMediaCodec",
+     "extern std::atomic<bool> g_nf_adaptive_pacing;\n"
+     "struct AdaptivePacingStats { std::atomic<uint64_t> queued{0}, absorbed{0}, skipped{0}; };\n"
+     "extern AdaptivePacingStats g_nf_adaptive_stats;\n"
+     "class AndroidMediaCodec")
+swap(BASE + "mediacodec_native.cpp",
+     "// Where in the refresh (thousandths, after the app's poll) the compositor picks a direct frame.\n",
+     "}\n"
+     "namespace godot { std::atomic<bool> g_nf_adaptive_pacing{true}; AdaptivePacingStats g_nf_adaptive_stats; }\n"
+     "namespace {\n"
+     "// Where in the refresh (thousandths, after the app's poll) the compositor picks a direct frame.\n")
+swap(BASE + "mediacodec_native.cpp",
+     '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0)',
+     '            if(got>=8 && std::memcmp(in,"NFADAPT",7)==0) godot::g_nf_adaptive_pacing.store(in[7]!=\'0\');\n'
+     '            if(got>=9 && std::memcmp(in,"NFDIRECT",8)==0)')
+# Arrival: queue instead of overwriting an output the poll has not shown yet.
+swap(BASE + "mediacodec_native.cpp",
+     "            if(hold) {\n"
+     "                auto discarded=self->display_queue_.push(event);\n"
+     "                if(discarded) self->display_discarded_.push_back(*discarded);\n"
+     "            } else {\n",
+     "            const bool adaptive=g_nf_adaptive_pacing.load() && self->display_xr_clock_ && !self->direct_output_.load();\n"
+     "            if(!adaptive && self->adaptive_open_) {\n"
+     "                // Switched off: hand anything queued back as surplus.\n"
+     "                for(auto &queued:self->adaptive_fifo_) self->display_discarded_.push_back(queued);\n"
+     "                self->adaptive_fifo_.clear(); self->adaptive_open_=false; self->adaptive_ticks_=0;\n"
+     "            }\n"
+     "            if(adaptive && (self->adaptive_open_ || self->adaptive_direct_since_tick_>0 || self->adaptive_held_since_tick_)) {\n"
+     "                // A second output before the poll: queue it (and everything after it\n"
+     "                // while the queue is open) instead of overwriting the first.\n"
+     "                self->adaptive_open_=true;\n"
+     "                self->adaptive_fifo_.push_back(event);\n"
+     "                g_nf_adaptive_stats.queued++;\n"
+     "                while(self->adaptive_fifo_.size()>2) {\n"
+     "                    self->display_discarded_.push_back(self->adaptive_fifo_.front());\n"
+     "                    self->adaptive_fifo_.pop_front();\n"
+     "                    g_nf_adaptive_stats.skipped++;\n"
+     "                }\n"
+     "            } else if(hold) {\n"
+     "                self->adaptive_held_since_tick_=true;\n"
+     "                auto discarded=self->display_queue_.push(event);\n"
+     "                if(discarded) self->display_discarded_.push_back(*discarded);\n"
+     "            } else {\n"
+     "                self->adaptive_direct_since_tick_++;\n")
+# Poll: show the oldest queued output when nothing held is due.
+swap(BASE + "mediacodec_native.cpp",
+     "            if(display_selected_) display_selected_->surface_time_ns=now;\n"
+     "            if(display_selected_ || !display_discarded_.empty()) notify=true;\n",
+     "            if(!display_selected_ && adaptive_open_) {\n"
+     "                if(adaptive_fifo_.empty()) {\n"
+     "                    // The source was late and the queued output covered it: back to no\n"
+     "                    // delay without skipping anything.\n"
+     "                    g_nf_adaptive_stats.absorbed++;\n"
+     "                    adaptive_open_=false; adaptive_ticks_=0;\n"
+     "                } else {\n"
+     "                    adaptive_ticks_++;\n"
+     "                    if(adaptive_fifo_.size()>=2 && adaptive_ticks_%3==0) {\n"
+     "                        // Two behind: skip one now and then to come back quickly.\n"
+     "                        display_discarded_.push_back(adaptive_fifo_.front());\n"
+     "                        adaptive_fifo_.pop_front();\n"
+     "                        g_nf_adaptive_stats.skipped++;\n"
+     "                    }\n"
+     "                    display_selected_=adaptive_fifo_.front();\n"
+     "                    adaptive_fifo_.pop_front();\n"
+     "                    if(adaptive_ticks_>=36) {\n"
+     "                        // Still behind after half a second: close; the next output\n"
+     "                        // replaces this one, which takes back the last refresh of delay.\n"
+     "                        for(auto &queued:adaptive_fifo_) display_discarded_.push_back(queued);\n"
+     "                        adaptive_fifo_.clear();\n"
+     "                        g_nf_adaptive_stats.skipped++;\n"
+     "                        adaptive_open_=false; adaptive_ticks_=0;\n"
+     "                    }\n"
+     "                }\n"
+     "            }\n"
+     "            adaptive_direct_since_tick_=0; adaptive_held_since_tick_=false;\n"
+     "            if(display_selected_) display_selected_->surface_time_ns=now;\n"
+     "            if(display_selected_ || !display_discarded_.empty()) notify=true;\n")
+swap(BASE + "mediacodec_native.cpp",
+     "        two_phase_cos_=two_phase_sin_=0.0; two_phase_deferred_=false; two_phase_last_direct_pts_us_=-1;\n",
+     "        two_phase_cos_=two_phase_sin_=0.0; two_phase_deferred_=false; two_phase_last_direct_pts_us_=-1;\n"
+     "        adaptive_fifo_.clear(); adaptive_direct_since_tick_=0; adaptive_held_since_tick_=false; adaptive_ticks_=0; adaptive_open_=false;\n")
+# Anything still queued when pacing switches off is surplus.
+swap(BASE + "mediacodec_native.cpp",
+     "void AndroidMediaCodec::_disable_display_pacing_locked() {\n",
+     "void AndroidMediaCodec::_disable_display_pacing_locked() {\n"
+     "    for(auto &queued:adaptive_fifo_) display_discarded_.push_back(queued);\n"
+     "    adaptive_fifo_.clear(); adaptive_ticks_=0; adaptive_open_=false;\n")
+# Counters in the timing reports (appended fields: queued absorbed skipped on/off).
+swap(BASE + "mediacodec_native.cpp",
+     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d %d %d\\n",seq++,\n',
+     '"NFPH1 %u %lld %lld %.4f %d %llu %llu %llu %lld %d %d %d %llu %llu %llu %d\\n",seq++,\n')
+swap(BASE + "mediacodec_native.cpp",
+     "            godot::DirectVideoLayer::detail.load());\n",
+     "            godot::DirectVideoLayer::detail.load(),\n"
+     "            static_cast<unsigned long long>(godot::g_nf_adaptive_stats.queued.load()),\n"
+     "            static_cast<unsigned long long>(godot::g_nf_adaptive_stats.absorbed.load()),\n"
+     "            static_cast<unsigned long long>(godot::g_nf_adaptive_stats.skipped.load()),\n"
+     "            godot::g_nf_adaptive_pacing.load()?1:0);\n")
+# Script access: NightfallStream.set_adaptive_pacing(bool) / get_adaptive_pacing_stats().
+swap("addons/nightfall-stream/src/nightfall_stream.cpp",
+     '#include "nf_log.h"\n',
+     '#include "nf_log.h"\n#ifdef __ANDROID__\n#include "video/mediacodec_native.h"\n#endif\n')
+swap("addons/nightfall-stream/src/nightfall_stream.h",
+     "    bool is_display_pacing_active();\n",
+     "    bool is_display_pacing_active();\n"
+     "    void set_adaptive_pacing(bool enabled);\n"
+     "    Dictionary get_adaptive_pacing_stats();\n")
+swap("addons/nightfall-stream/src/nightfall_stream.cpp",
+     "bool NightfallStream::is_display_pacing_active() {\n",
+     "void NightfallStream::set_adaptive_pacing(bool enabled) {\n"
+     "#ifdef __ANDROID__\n"
+     "    g_nf_adaptive_pacing.store(enabled);\n"
+     "#endif\n"
+     "}\n\n"
+     "Dictionary NightfallStream::get_adaptive_pacing_stats() {\n"
+     "    Dictionary result;\n"
+     "#ifdef __ANDROID__\n"
+     "    result[\"enabled\"]=g_nf_adaptive_pacing.load();\n"
+     "    result[\"queued\"]=static_cast<int64_t>(g_nf_adaptive_stats.queued.load());\n"
+     "    result[\"absorbed\"]=static_cast<int64_t>(g_nf_adaptive_stats.absorbed.load());\n"
+     "    result[\"skipped\"]=static_cast<int64_t>(g_nf_adaptive_stats.skipped.load());\n"
+     "#endif\n"
+     "    return result;\n"
+     "}\n\n"
+     "bool NightfallStream::is_display_pacing_active() {\n")
+swap("addons/nightfall-stream/src/nightfall_stream.cpp",
+     "    ClassDB::bind_method(D_METHOD(\"is_display_pacing_active\"), &NightfallStream::is_display_pacing_active);\n",
+     "    ClassDB::bind_method(D_METHOD(\"is_display_pacing_active\"), &NightfallStream::is_display_pacing_active);\n"
+     "    ClassDB::bind_method(D_METHOD(\"set_adaptive_pacing\", \"enabled\"), &NightfallStream::set_adaptive_pacing);\n"
+     "    ClassDB::bind_method(D_METHOD(\"get_adaptive_pacing_stats\"), &NightfallStream::get_adaptive_pacing_stats);\n")
+print("Adaptive pacing applied.")
