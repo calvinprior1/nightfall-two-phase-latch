@@ -6,8 +6,8 @@
 
 What it does:
   1. Copies the official Nightfall v0.9.2 app file and puts in, from this folder:
-       - the video library you already use (libnightfall-stream.two-phase.so, build 13),
-       - Nightfall-Retro-Overlay.zip: the TV Set and 90s Room (models, lighting, code, menu text).
+       - the video library (libnightfall-stream.build-14.so: two-phase latch + Adaptive Pacing),
+       - Nightfall-Retro-Overlay-3.zip: the TV Set and 90s Room plus the Adaptive Pacing setting.
      The debug port option stays on. Nothing else in the app changes.
   2. Signs the copy with the same signing tool as before, so it installs over your current copy.
   3. After you type YES: installs it. Settings and the Meteor pairing are kept.
@@ -24,14 +24,14 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OFFICIAL_SHA256 = "4e1c4b8b94f66bb7beda48e5da61737ca30d4e80e761a6961be634686b9acd62"
-LIB_FILE = os.path.join(HERE, "libnightfall-stream.two-phase.so")
-LIB_SHA256 = "c254ad015800365c38a2d4c14e64796f8eda44745a3f2743341de5d560fe4a14"
+LIB_FILE = os.path.join(HERE, "libnightfall-stream.build-14.so")
+LIB_SHA256 = "f8b10466aedac2265ef7d8485fc8cce4eba305d7c87b52a87484d51e509091ce"
 LIB_ENTRY = "lib/arm64-v8a/libnightfall-stream.android.template_release.arm64.so"
-OVERLAY_FILE = os.path.join(HERE, "Nightfall-Retro-Overlay-2.zip")
-OVERLAY_SHA256 = "3ed468a1d6fb70d88882bd6755eb0fff31cf4fa495b531aabaaf7cab1b76fe25"
+OVERLAY_FILE = os.path.join(HERE, "Nightfall-Retro-Overlay-3.zip")
+OVERLAY_SHA256 = "907605dd5237394d3b08c6adbd638a0aca60344c3ab20aa52ae535a1f8be8966"
 RELEASES = "https://github.com/calvinprior1/nightfall-two-phase-latch/releases/download/"
-OVERLAY_URL = "https://github.com/calvinprior1/nightfall-two-phase-latch/raw/retro-tv-room/retro/dist/Nightfall-Retro-Overlay-2.zip"
-LIB_URL = RELEASES + "build-13/libnightfall-stream.android.arm64.so"
+OVERLAY_URL = "https://github.com/calvinprior1/nightfall-two-phase-latch/raw/retro-tv-room/retro/dist/Nightfall-Retro-Overlay-3.zip"
+LIB_URL = RELEASES + "build-14/libnightfall-stream.android.arm64.so"
 OFFICIAL_URL = "https://github.com/tB0nE/nightfall/releases/download/v0.9.2/Nightfall-Android-v0.9.2-arm64-v8a.apk"
 OFFICIAL_FILE = os.path.join(HERE, "Nightfall-Android-v0.9.2-arm64-v8a.apk")
 SIGNER_URL = "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
@@ -172,13 +172,13 @@ def build_copy():
     if sha256_file(source) != OFFICIAL_SHA256:
         stop("That file is not the official v0.9.2 app. Stopping so nothing mismatched gets installed.")
     if not os.path.isfile(LIB_FILE):
-        fetch(LIB_URL, LIB_FILE, LIB_SHA256, "the video library (build 13)")
+        fetch(LIB_URL, LIB_FILE, LIB_SHA256, "the video library (build 14)")
     if sha256_file(LIB_FILE) != LIB_SHA256:
-        stop("libnightfall-stream.two-phase.so is not the expected file (build 13).")
+        stop("libnightfall-stream.build-14.so is not the expected file (build 14).")
     if not os.path.isfile(OVERLAY_FILE):
         fetch(OVERLAY_URL, OVERLAY_FILE, OVERLAY_SHA256, "the TV Set and 90s Room files")
     if sha256_file(OVERLAY_FILE) != OVERLAY_SHA256:
-        stop("Nightfall-Retro-Overlay-2.zip is not the expected file (wrong or damaged download).")
+        stop("Nightfall-Retro-Overlay-3.zip is not the expected file (wrong or damaged download).")
     count = compose(source, LIB_FILE, OVERLAY_FILE, UNSIGNED)
     print("  Copy written (%d files from the overlay): %s" % (count, os.path.basename(UNSIGNED)))
 

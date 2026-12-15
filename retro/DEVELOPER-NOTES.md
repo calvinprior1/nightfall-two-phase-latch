@@ -341,3 +341,29 @@ From-source CI build, multiplayer couch, room scanned to the real space.
 ## 9. Licence
 Nightfall, Nightfall Meteor, Vibepollo: GPL v3 by their authors. This fork's changes are GPL v3.
 Models, textures and baked lighting were made for this project (no third-party art).
+
+---
+
+## 9. Adaptive Pacing (build 14, overlay 3)
+
+**Native** (`apply_change.py` §12, release `build-14`): with Balanced Pacing on the XR clock, an
+output that arrives before the poll has shown the previous one (bunched arrivals after a network,
+encoder or decoder hold-up) is queued instead of overwriting it, and the queue is shown one output
+per poll. While open, every output joins the queue. It closes with no skip when a poll finds it
+empty (the source was late and the queued output covered it), skips one output every third poll
+while two are queued, and closes after 36 polls regardless. At most two are queued (≤ 2 refreshes).
+Off: identical to build 13. Switch: `NightfallStream.set_adaptive_pacing(bool)`, or `NFADAPT0/1`
+on UDP 47951. Counters: `get_adaptive_pacing_stats()` and four new fields at the end of `NFPH1`
+(queued, absorbed, skipped, on).
+
+**Replay simulation** (`work/adapt/sim.py`, 3 × 10 min, 72.006 fps source on a 72 Hz poll, per min):
+| case | build 13 rep/skip/multi-skip | adaptive |
+|---|---|---|
+| clean | 1.6 / 1.9 / 0 | 1.3 / 1.6 / 0 |
+| bursts (30–50 ms hold-ups, 2.5/min) | 8.4 / 4.7 / 2.2 | 8.1 / 7.7 / 0.6 |
+| game stalls (no catch-up) | 9.7 / 3.2 / 0 | 8.9 / 2.4 / 0 |
+Mean wait +0.2 ms. Multi-frame jumps become single skips; a pure game stall is still a freeze.
+
+**Headset** (`retro/adaptive-pacing.patch`, overlay 3): `adaptive_pacing` setting (default on,
+saved as `stream/adaptive_pacing`); the Balanced Pacing button cycles Off → Adaptive → On;
+`stream_pacing_policy.gd` passes it to the library when it changes.

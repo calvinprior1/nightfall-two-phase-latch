@@ -1,0 +1,118 @@
+diff --git a/src/app_settings.gd b/src/app_settings.gd
+index 562e2fa..b73cdf4 100644
+--- a/src/app_settings.gd
++++ b/src/app_settings.gd
+@@ -50,6 +50,9 @@ const DEFAULT_LANGUAGE := ""
+ 
+ ## Balanced smooths native video, including AI/HDR, with added presentation delay.
+ var balanced_pacing := false
++## With Balanced on: queue late, bunched frames for a few refreshes instead of skipping
++## them (no added delay otherwise). Needs libnightfall-stream build 14 or later.
++var adaptive_pacing := true
+ 
+ var h264_high_bitrate := false
+ var extended_bitrate_limits := false:
+diff --git a/src/settings_controller.gd b/src/settings_controller.gd
+index af27229..1ad2031 100644
+--- a/src/settings_controller.gd
++++ b/src/settings_controller.gd
+@@ -350,9 +350,21 @@ func get_auto_selection() -> Dictionary:
+ 		return QUEST2_AUTO_TABLE[quest2_cls][main.settings.passthrough_enabled]
+ 	return AUTO_TABLE[cls][main.settings.passthrough_enabled]
+ 
++## Pacing button cycles Off -> Adaptive -> On (Balanced without the catch-up queue) -> Off.
+ func toggle_balanced_pacing() -> void:
+-	main.settings.balanced_pacing = not main.settings.balanced_pacing
+-	_save_setting(main._ui_pacing_btn, "On" if main.settings.balanced_pacing else "Off")
++	if not main.settings.balanced_pacing:
++		main.settings.balanced_pacing = true
++		main.settings.adaptive_pacing = true
++	elif main.settings.adaptive_pacing:
++		main.settings.adaptive_pacing = false
++	else:
++		main.settings.balanced_pacing = false
++	_save_setting(main._ui_pacing_btn, pacing_label())
++
++func pacing_label() -> String:
++	if not main.settings.balanced_pacing:
++		return "Off"
++	return "Adaptive" if main.settings.adaptive_pacing else "On"
+ 
+ func _save_setting(btn: Button, label: String):
+ 	if btn:
+diff --git a/src/settings_persistence.gd b/src/settings_persistence.gd
+index 47c943a..34e8327 100644
+--- a/src/settings_persistence.gd
++++ b/src/settings_persistence.gd
+@@ -11,6 +11,7 @@ const AUDIO_BOOST_VALUES: Array = [0, 3, 6, 9, 12, 15, 18, 21, 24]
+ 
+ static func write_app(config: ConfigFile, settings: AppSettings) -> void:
+ 	config.set_value("stream", "balanced_pacing", settings.balanced_pacing)
++	config.set_value("stream", "adaptive_pacing", settings.adaptive_pacing)
+ 	config.set_value("screen", "crop_mode", settings.screen_crop_mode)
+ 	config.set_value("screen", "key_mode", settings.screen_key_mode)
+ 	config.set_value("screen", "host_background", settings.screen_host_background)
+@@ -72,6 +73,7 @@ static func read_app(
+ 		passthrough_supported: bool,
+ 		sharpen_choices: Array) -> Dictionary:
+ 	settings.balanced_pacing = config.get_value("stream", "balanced_pacing", false)
++	settings.adaptive_pacing = config.get_value("stream", "adaptive_pacing", true)
+ 	settings.screen_crop_mode = clampi(int(config.get_value("screen", "crop_mode", AppSettings.DEFAULT_SCREEN_CROP_MODE)), 0, ScreenImageOptions.CROP_LABELS.size() - 1)
+ 	settings.screen_host_background = bool(config.get_value("screen", "host_background", false))
+ 	settings.screen_key_mode = clampi(int(config.get_value("screen", "key_mode", 0)), 0, 3)
+diff --git a/src/state_manager.gd b/src/state_manager.gd
+index 78ed7aa..3d58a3c 100644
+--- a/src/state_manager.gd
++++ b/src/state_manager.gd
+@@ -169,7 +169,7 @@ func load_host_state(ip: String):
+ 
+ func sync_ui_to_settings(apply_runtime: bool = true):
+ 	if main.ui_controller:
+-		main.ui_controller.update_option_btn(main._ui_pacing_btn, "On" if main.settings.balanced_pacing else "Off")
++		main.ui_controller.update_option_btn(main._ui_pacing_btn, main.settings_controller.pacing_label() if main.get("settings_controller") else ("On" if main.settings.balanced_pacing else "Off"))
+ 	if main.ui_controller:
+ 		main.ui_controller.update_option_btn(main._ui_grip_scroll_btn, "On" if main.settings.grip_scroll_enabled else "Off")
+ 		main.ui_controller.update_option_btn(main._ui_extended_bitrate_btn, "On" if main.settings.extended_bitrate_limits else "Off")
+diff --git a/src/stream_pacing_policy.gd b/src/stream_pacing_policy.gd
+index d0c0c31..ca39cc1 100644
+--- a/src/stream_pacing_policy.gd
++++ b/src/stream_pacing_policy.gd
+@@ -5,6 +5,8 @@ var owned_latch := false
+ var xr_clock := false
+ var diagnostic_active := false
+ var failed := false
++# Last Adaptive Pacing state given to the video library (null = not yet sent).
++var _adaptive_sent = null
+ 
+ func platform_available() -> bool:
+ 	return OS.get_name() == "Android"
+@@ -13,6 +15,10 @@ func update(manager) -> void:
+ 	if diagnostic_active: return
+ 	var main = manager.main
+ 	var wanted: bool = main.settings.get("balanced_pacing") == true and main.is_streaming
++	var adaptive_wanted: bool = main.settings.get("adaptive_pacing") != false
++	if main.stream_backend and main.stream_backend.has_method("set_adaptive_pacing") and adaptive_wanted != _adaptive_sent:
++		main.stream_backend.set_adaptive_pacing(adaptive_wanted)
++		_adaptive_sent = adaptive_wanted
+ 	var eligible: bool = platform_available() and wanted and manager.active and not manager.presentation_suspended \
+ 		and not main.browser_content_active() and not main.settings.host.ai_3d_depth_sync \
+ 		and manager.diagnostic_redraw_override != 0
+diff --git a/test/test_app_settings.gd b/test/test_app_settings.gd
+index 6e102cb..d9dfb34 100644
+--- a/test/test_app_settings.gd
++++ b/test/test_app_settings.gd
+@@ -116,6 +116,14 @@ func _test_app_persistence_round_trip() -> void:
+ 	var loaded := AppSettings.new()
+ 	SettingsPersistence.read_app(config, loaded, true, [0, 6, 7])
+ 	assert(loaded.balanced_pacing)
++	assert(loaded.adaptive_pacing, "Adaptive Pacing defaults on")
++	source.adaptive_pacing = false
++	var config_off := ConfigFile.new()
++	SettingsPersistence.write_app(config_off, source)
++	var loaded_off := AppSettings.new()
++	SettingsPersistence.read_app(config_off, loaded_off, true, [0, 6, 7])
++	assert(not loaded_off.adaptive_pacing)
++	source.adaptive_pacing = true
+ 	assert(loaded.android_audio_output == 1)
+ 	assert(loaded.browser_resolution == 1)
+ 	assert(not loaded.bezel_enabled)
